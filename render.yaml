@@ -1,0 +1,46 @@
+# ============================================================================
+# Render / Background Worker Deployment Blueprint (Paper-Trading Only v1)
+# ============================================================================
+# Vercel hosts ONLY the frontend (`frontend/`).
+# This blueprint deploys the FastAPI control API and the continuous background
+# paper-trading worker as separate services with LIVE_TRADING_ENABLED=false.
+# Never commit real Supabase keys here — configure them as secret env vars in
+# your hosting dashboard.
+# ============================================================================
+
+services:
+  - type: web
+    name: trading-paper-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: TRADING_MODE
+        value: paper
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+
+  - type: worker
+    name: trading-paper-worker
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    dockerCommand: python -m app.worker
+    plan: starter
+    envVars:
+      - key: TRADING_MODE
+        value: paper
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false

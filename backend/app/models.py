@@ -7,8 +7,14 @@ from pydantic import BaseModel, Field
 
 
 ActionType = Literal["BUY", "SELL", "HOLD"]
-StrategyId = Literal["sma_crossover", "rsi_mean_reversion", "rl_sandbox"]
-SymbolId = Literal["SIM-IDX", "SIM-TECH", "SIM-GOLD"]
+StrategyId = Literal[
+    "sma_crossover",
+    "rsi_mean_reversion",
+    "macd_trend",
+    "bollinger_reversion",
+    "rl_sandbox",
+]
+SymbolId = Literal["SIM-IDX", "SIM-TECH", "SIM-GOLD", "CUSTOM-CSV"]
 PromotionStatus = Literal["BASELINE_READY", "UNVERIFIED", "FAILED_GATE", "PAPER_ELIGIBLE"]
 AuditSeverity = Literal["INFO", "WARNING", "CRITICAL"]
 AuditCategory = Literal["SYSTEM", "CONTROL", "ORDER", "RISK", "MODEL", "SAFETY_BLOCK"]
@@ -281,3 +287,85 @@ class DashboardSnapshot(BaseModel):
     recent_trades: list[PaperTrade]
     recent_audit_logs: list[AuditLogEntry]
     available_symbols: list[dict[str, str]]
+    custom_csv_info: Optional[dict[str, Any]] = None
+
+
+class CsvUploadRequest(BaseModel):
+    filename: str = Field(default="uploaded.csv", max_length=160)
+    csv_text: str = Field(..., min_length=20, max_length=2_000_000)
+
+
+class CsvUploadResponse(BaseModel):
+    symbol: Literal["CUSTOM-CSV"] = "CUSTOM-CSV"
+    filename: str
+    bars_loaded: int
+    start_timestamp: str
+    end_timestamp: str
+    min_close: float
+    max_close: float
+    walk_forward_ready: bool
+    message_bn: str
+
+
+class MonteCarloRequest(BaseModel):
+    symbol: SymbolId = "SIM-IDX"
+    strategy_id: StrategyId = "sma_crossover"
+    initial_capital: float = Field(default=10000.0, ge=500.0, le=1_000_000.0)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=100.0)
+    slippage_bps: float = Field(default=5.0, ge=0.0, le=100.0)
+    simulations: int = Field(default=500, ge=100, le=2000)
+    rl_episodes: int = Field(default=25, ge=5, le=80)
+
+
+class MonteCarloResponse(BaseModel):
+    run_id: Optional[int] = None
+    symbol: str
+    strategy_id: str
+    simulations: int
+    closed_trades_sampled: int
+    initial_capital: float
+    p5_final_equity: float
+    p50_final_equity: float
+    p95_final_equity: float
+    p5_return_pct: float
+    p50_return_pct: float
+    p95_return_pct: float
+    median_max_drawdown_pct: float
+    p95_worst_drawdown_pct: float
+    prob_loss_pct: float
+    prob_kill_switch_breach_pct: float
+    kill_switch_limit_pct: float
+    percentile_paths: list[dict[str, Any]]
+    return_histogram: list[dict[str, Any]]
+    interpretation_bn: str
+    disclaimer_bn: str
+
+
+class CompareStrategiesRequest(BaseModel):
+    symbol: SymbolId = "SIM-IDX"
+    initial_capital: float = Field(default=10000.0, ge=500.0, le=1_000_000.0)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=100.0)
+    slippage_bps: float = Field(default=5.0, ge=0.0, le=100.0)
+
+
+class CompareStrategyRow(BaseModel):
+    strategy_id: StrategyId
+    name_bn: str
+    net_return_pct: float
+    gross_return_pct: float
+    cost_drag_pct: float
+    max_drawdown_pct: float
+    sharpe_ratio: float
+    win_rate_pct: float
+    total_trades: int
+    kill_switch_triggered: bool
+
+
+class CompareStrategiesResponse(BaseModel):
+    symbol: str
+    bars_tested: int
+    fee_bps: float
+    slippage_bps: float
+    benchmark_buy_hold_pct: float
+    rows: list[CompareStrategyRow]
+    note_bn: str

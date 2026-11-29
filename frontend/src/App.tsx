@@ -313,7 +313,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-slate-800/80 bg-[#0b1120] px-4 py-3 text-center text-[11px] text-slate-400">
-        পেপার-ট্রেডিং কন্ট্রোল সিস্টেম v1 (Paper-Only) · কোনো বাস্তব ব্রোকার অর্ডার সংযুক্ত নয় ·
+        পেপার-ট্রেডিং কন্ট্রোল সিস্টেম v1.1 (Paper-Only) · কোনো বাস্তব ব্রোকার অর্ডার সংযুক্ত নয় ·
         ট্রেডিংয়ে ক্ষতির ঝুঁকি রয়েছে এবং লাভের কোনো নিশ্চয়তা নেই।
       </footer>
     </div>

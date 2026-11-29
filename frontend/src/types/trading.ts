@@ -1,5 +1,10 @@
-export type StrategyId = 'sma_crossover' | 'rsi_mean_reversion' | 'rl_sandbox';
-export type SymbolId = 'SIM-IDX' | 'SIM-TECH' | 'SIM-GOLD';
+export type StrategyId =
+  | 'sma_crossover'
+  | 'rsi_mean_reversion'
+  | 'macd_trend'
+  | 'bollinger_reversion'
+  | 'rl_sandbox';
+export type SymbolId = 'SIM-IDX' | 'SIM-TECH' | 'SIM-GOLD' | 'CUSTOM-CSV';
 export type PromotionStatus = 'BASELINE_READY' | 'UNVERIFIED' | 'FAILED_GATE' | 'PAPER_ELIGIBLE';
 export type AuditCategory = 'SYSTEM' | 'CONTROL' | 'ORDER' | 'RISK' | 'MODEL' | 'SAFETY_BLOCK';
 export type AuditSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
@@ -137,6 +142,74 @@ export interface DashboardSnapshot {
   recent_trades: PaperTrade[];
   recent_audit_logs: AuditLogEntry[];
   available_symbols: SymbolCatalogItem[];
+  custom_csv_info?: {
+    filename: string;
+    bars_loaded: number;
+    start_timestamp: string;
+    end_timestamp: string;
+    min_close: number;
+    max_close: number;
+    walk_forward_ready: boolean;
+  } | null;
+}
+
+export interface CsvUploadResponse {
+  symbol: 'CUSTOM-CSV';
+  filename: string;
+  bars_loaded: number;
+  start_timestamp: string;
+  end_timestamp: string;
+  min_close: number;
+  max_close: number;
+  walk_forward_ready: boolean;
+  message_bn: string;
+}
+
+export interface CompareStrategyRow {
+  strategy_id: StrategyId;
+  name_bn: string;
+  net_return_pct: number;
+  gross_return_pct: number;
+  cost_drag_pct: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  win_rate_pct: number;
+  total_trades: number;
+  kill_switch_triggered: boolean;
+}
+
+export interface CompareStrategiesResponse {
+  symbol: string;
+  bars_tested: number;
+  fee_bps: number;
+  slippage_bps: number;
+  benchmark_buy_hold_pct: number;
+  rows: CompareStrategyRow[];
+  note_bn: string;
+}
+
+export interface MonteCarloResponse {
+  run_id?: number;
+  symbol: string;
+  strategy_id: string;
+  simulations: number;
+  closed_trades_sampled: number;
+  initial_capital: number;
+  p5_final_equity: number;
+  p50_final_equity: number;
+  p95_final_equity: number;
+  p5_return_pct: number;
+  p50_return_pct: number;
+  p95_return_pct: number;
+  median_max_drawdown_pct: number;
+  p95_worst_drawdown_pct: number;
+  prob_loss_pct: number;
+  prob_kill_switch_breach_pct: number;
+  kill_switch_limit_pct: number;
+  percentile_paths: Array<{ trade: number; p5: number; p50: number; p95: number }>;
+  return_histogram: Array<{ range: string; count: number }>;
+  interpretation_bn: string;
+  disclaimer_bn: string;
 }
 
 export interface BacktestMetrics {

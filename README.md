@@ -1,4 +1,4 @@
-# পেপার-ট্রেডিং কন্ট্রোল সিস্টেম (Paper-Trading Only v1)
+# পেপার-ট্রেডিং কন্ট্রোল সিস্টেম (Paper-Trading Only v1.1)
 
 > **গুরুত্বপূর্ণ সতর্কতা:** এই প্রজেক্টের প্রথম সংস্করণ সম্পূর্ণ **পেপার-ট্রেডিং ও সিমুলেশন** ভিত্তিক। এতে কোনো বাস্তব ব্রোকার অর্ডার সংযুক্ত নেই, কোনো আসল অর্থ ঝুঁকিতে নেই, এবং কোনো ট্রেডিং স্ট্র্যাটেজিতে **লাভের কোনো নিশ্চয়তা (guaranteed profit)** নেই।
 
@@ -17,15 +17,17 @@
    - সর্বোচ্চ ড্রডাউন → কিল সুইচ (Kill Switch)
    - স্টেল মার্কেট ডেটা ও ধারাবাহিক API ত্রুটি → অটো-স্টপ (ড্যাশবোর্ডে সরাসরি **Safety Drill** বাটন দিয়ে পরীক্ষা করা যায়!)
    - ম্যানুয়াল **জরুরি স্টপ (Emergency Stop)** বাটন
-3. **প্রথমে বেসলাইন স্ট্র্যাটেজি, তারপর যাচাইকৃত RL স্যান্ডবক্স**:
-   - ডিফল্ট বেসলাইন: `SMA Crossover (10/30)` এবং `RSI Mean-Reversion (14)`।
+3. **প্রথমে ৪টি বেসলাইন স্ট্র্যাটেজি (+ ATR পজিশন সাইজিং), তারপর যাচাইকৃত RL স্যান্ডবক্স**:
+   - ৪টি স্বচ্ছ বেসলাইন: `SMA Crossover (10/30)`, `RSI Mean-Reversion (14)`, `MACD Trend (12/26/9) + ATR সাইজিং`, এবং `Bollinger Bands (20, 2σ) + ATR সাইজিং`।
    - পরীক্ষামূলক `RL Q-Learning Sandbox` শুরুতে `UNVERIFIED` থাকে এবং **Walk-Forward Validation** পাস না করা পর্যন্ত পেপার-ট্রেডিংয়েও নির্বাচন করা যায় না।
-4. **বাস্তবসম্মত ব্যাকটেস্ট ও Walk-Forward ভ্যালিডেশন**:
-   - কমিশন ফি (`bps`) ও স্লিপেজ (`bps`) হিসাবসহ গ্রস বনাম নিট রিটার্ন তুলনা।
+4. **কোয়ান্ট ল্যাব: ব্যাকটেস্ট, ৪-বেসলাইন তুলনা, Walk-Forward, Monte Carlo ও কাস্টম CSV**:
+   - নিজস্ব ঐতিহাসিক OHLCV CSV আপলোড (`CUSTOM-CSV`) এবং নমুনা CSV ডাউনলোড।
+   - কমিশন ফি (`bps`) ও স্লিপেজ (`bps`) হিসাবসহ গ্রস বনাম নিট রিটার্ন তুলনা এবং ৪টি বেসলাইনের পাশাপাশি রিপোর্ট।
    - Look-ahead bias এড়াতে সিগন্যালের পরের বারের Open দামে অর্ডার ফিল হয়।
    - রোলিং Train → অদেখা Out-of-Sample Test ফোল্ড, ওভারফিটিং গ্যাপ ও প্রোমোশন গেট।
+   - **Monte Carlo স্ট্রেস টেস্ট (২৫০–১০০০ পাথ):** P5/P50/P95 ইকুইটি ফ্যান চার্ট, রিটার্ন হিস্টোগ্রাম, ৯৫% worst drawdown, এবং কিল-সুইচ ছোঁয়ার সম্ভাবনা।
 5. **অপরিবর্তনীয় অডিট লগ ও Supabase-প্রস্তুত স্কিমা**:
-   - লোকালে শূন্য-সেটআপে SQLite চলে; প্রোডাকশনে `supabase/migrations/001_initial_schema.sql` ব্যবহার করে Supabase PostgreSQL-এ নেওয়া যাবে।
+   - লোকালে শূন্য-সেটআপে SQLite চলে; প্রোডাকশনে `supabase/migrations/001_initial_schema.sql` ও `002_add_monte_carlo_run_type.sql` ব্যবহার করে Supabase PostgreSQL-এ নেওয়া যাবে।
 
 ---
 
@@ -39,22 +41,24 @@ Trading/
 │   │   ├── worker.py            # আলাদা Background Worker (Railway/Render/Fly.io/VPS)
 │   │   ├── risk_engine.py       # স্বাধীন ঝুঁকি ইঞ্জিন ও কিল-সুইচ
 │   │   ├── paper_engine.py      # পেপার-ট্রেডিং সিমুলেটর
-│   │   ├── backtest.py          # ফি ও স্লিপেজ সহ ব্যাকটেস্টার
+│   │   ├── backtest.py          # ফি ও স্লিপেজ সহ ব্যাকটেস্টার ও ৪-বেসলাইন তুলনা
 │   │   ├── walk_forward.py      # Walk-Forward ভ্যালিডেশন ও RL প্রোমোশন গেট
-│   │   ├── market_data.py       # ঐতিহাসিক CSV + সিমুলেটেড মাল্টি-রেজিম ডেটা
-│   │   ├── database.py          # SQLite স্টোর (অডিট লগ append-only)
-│   │   └── strategies/          # Read-only বেসলাইন ও RL স্যান্ডবক্স এজেন্ট
+│   │   ├── monte_carlo.py       # Bootstrap Monte Carlo টেইল-রিস্ক ও স্ট্রেস টেস্ট
+│   │   ├── market_data.py       # ঐতিহাসিক CSV আপলোড + সিমুলেটেড মাল্টি-রেজিম ডেটা
+│   │   ├── database.py          # SQLite স্টোর (অডিট লগ append-only) + Supabase sync
+│   │   └── strategies/          # Read-only ৪টি বেসলাইন (+ ATR) ও RL স্যান্ডবক্স এজেন্ট
 │   ├── data/sample_ohlcv.csv    # নমুনা ঐতিহাসিক OHLCV ডেটাসেট
-│   ├── tests/                   # ১৭টি অটোমেটেড Pytest ইউনিট ও API টেস্ট
+│   ├── tests/                   # ২২টি অটোমেটেড Pytest ইউনিট ও API টেস্ট
 │   ├── Dockerfile               # API ও আলাদা Worker ডিপ্লয়মেন্টের জন্য
 │   └── requirements.txt
 ├── frontend/                    # React + TypeScript + Vite + Tailwind + বাংলা রেসপন্সিভ UI
 │   ├── src/
 │   │   ├── api/client.ts        # Relative `/api` ক্লায়েন্ট (কোনো localhost হার্ডকোড নেই)
-│   │   └── components/          # ড্যাশবোর্ড, চার্ট, ঝুঁকি মনিটর, ব্যাকটেস্ট/RL ল্যাব, অডিট, কমপ্লায়েন্স
+│   │   └── components/          # ড্যাশবোর্ড, চার্ট, ঝুঁকি মনিটর, কোয়ান্ট/RL ল্যাব, অডিট, কমপ্লায়েন্স
 │   └── vercel.json              # Vercel ফ্রন্টএন্ড ডিপ্লয়মেন্ট কনফিগ
 ├── supabase/migrations/
-│   └── 001_initial_schema.sql   # Supabase PostgreSQL স্কিমা ও RLS পলিসি
+│   ├── 001_initial_schema.sql   # Supabase PostgreSQL স্কিমা ও RLS পলিসি
+│   └── 002_add_monte_carlo_run_type.sql # Monte Carlo রান-টাইপ মাইগ্রেশন
 ├── docs/
 │   ├── ARCHITECTURE.md          # সিস্টেম আর্কিটেকচার (বাংলা)
 │   ├── COMPLIANCE_BANGLADESH.md # বাংলাদেশ রেগুলেশন ও লাইভ-পূর্ববর্তী চেকলিস্ট

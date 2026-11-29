@@ -21,15 +21,27 @@ import time
 from typing import Any, Optional
 
 from app.audit import AuditLogger, utc_now_iso
-from app.backtest import create_strategy, run_backtest
+from app.backtest import compare_baseline_strategies, create_strategy, run_backtest
 from app.config import PAPER_ONLY_BUILD, Settings
 from app.database import PaperDatabase
-from app.market_data import SYMBOL_CATALOG, SimulatedLiveFeed, load_historical_bars
+from app.market_data import (
+    SimulatedLiveFeed,
+    get_custom_csv_info,
+    get_symbol_catalog,
+    load_historical_bars,
+    parse_and_save_custom_csv,
+)
 from app.models import (
     BacktestRequest,
     BacktestResponse,
+    CompareStrategiesRequest,
+    CompareStrategiesResponse,
+    CsvUploadRequest,
+    CsvUploadResponse,
     DashboardSnapshot,
     EquityPoint,
+    MonteCarloRequest,
+    MonteCarloResponse,
     PaperConfigUpdate,
     PaperTrade,
     RiskLimits,
@@ -41,9 +53,15 @@ from app.models import (
     WalkForwardRequest,
     WalkForwardResponse,
 )
+from app.monte_carlo import run_monte_carlo_stress_test
 from app.risk_engine import RiskEngine
 from app.strategies.base import BaseStrategy
-from app.strategies.baseline import RSIMeanReversionStrategy, SMACrossoverStrategy
+from app.strategies.baseline import (
+    BollingerReversionStrategy,
+    MACDTrendATRStrategy,
+    RSIMeanReversionStrategy,
+    SMACrossoverStrategy,
+)
 from app.strategies.rl_agent import RLSandboxStrategy
 from app.walk_forward import run_walk_forward_validation
 
@@ -82,10 +100,12 @@ class PaperTradingEngine:
             limits=saved_limits or default_limits,
         )
 
-        # Strategies (Baseline ready by default; RL strictly starts UNVERIFIED)
+        # Strategies (4 transparent Baselines ready by default; RL strictly starts UNVERIFIED)
         self.strategies: dict[StrategyId, BaseStrategy] = {
             "sma_crossover": SMACrossoverStrategy(),
             "rsi_mean_reversion": RSIMeanReversionStrategy(),
+            "macd_trend": MACDTrendATRStrategy(),
+            "bollinger_reversion": BollingerReversionStrategy(),
             "rl_sandbox": RLSandboxStrategy(),
         }
 
@@ -736,6 +756,95 @@ class PaperTradingEngine:
         )
         return result
 
+    def execute_compare_baselines(self, req: CompareStrategiesRequest) -> CompareStrategiesResponse:
+        bars = load_historical_bars(req.symbol)
+        with self._lock:
+            limits = self.risk.limits.model_copy()
+        result = compare_baseline_strategies(
+            bars=bars,
+            initial_capital=req.initial_capital,
+            fee_bps=req.fee_bps,
+            slippage_bps=req.slippage_bps,
+            risk_limits=limits,
+        )
+        self.audit.record(
+            category="MODEL",
+            severity="INFO",
+            event_code="BASELINE_COMPARISON_COMPLETED",
+            message_bn=f"৪টি বেসলাইন স্ট্র্যাটেজির তুলনামূলক ব্যাকটেস্ট সম্পন্ন ({req.symbol}, {result.bars_tested} বার)।",
+            metadata={"symbol": req.symbol, "fee_bps": req.fee_bps, "slippage_bps": req.slippage_bps},
+        )
+        return result
+
+    def execute_monte_carlo(self, req: MonteCarloRequest) -> MonteCarloResponse:
+        bars = load_historical_bars(req.symbol)
+        with self._lock:
+            limits = self.risk.limits.model_copy()
+        result = run_monte_carlo_stress_test(
+            bars=bars,
+            strategy_id=req.strategy_id,
+            initial_capital=req.initial_capital,
+            fee_bps=req.fee_bps,
+            slippage_bps=req.slippage_bps,
+            simulations=req.simulations,
+            risk_limits=limits,
+            rl_episodes=req.rl_episodes,
+        )
+        run_id = self.db.insert_validation_run(
+            timestamp=utc_now_iso(),
+            run_type="monte_carlo",
+            symbol=req.symbol,
+            strategy_id=req.strategy_id,
+            gate_passed=result.prob_kill_switch_breach_pct < 25.0,
+            summary={
+                "simulations": result.simulations,
+                "p5_return_pct": result.p5_return_pct,
+                "p50_return_pct": result.p50_return_pct,
+                "p95_worst_drawdown_pct": result.p95_worst_drawdown_pct,
+                "prob_loss_pct": result.prob_loss_pct,
+                "prob_kill_switch_breach_pct": result.prob_kill_switch_breach_pct,
+            },
+        )
+        result.run_id = run_id
+        self.audit.record(
+            category="MODEL",
+            severity="WARNING" if result.prob_kill_switch_breach_pct >= 25.0 else "INFO",
+            event_code="MONTE_CARLO_COMPLETED",
+            message_bn=(
+                f"Monte Carlo স্ট্রেস টেস্ট ({req.strategy_id} · {req.symbol}, {req.simulations} পাথ): "
+                f"খারাপ ৫% রিটার্ন {result.p5_return_pct:+.2f}%, ৯৫% সর্বোচ্চ DD {result.p95_worst_drawdown_pct:.2f}%, "
+                f"কিল-সুইচ ঝুঁকি {result.prob_kill_switch_breach_pct:.1f}%।"
+            ),
+            metadata={"run_id": run_id, "prob_kill_switch_breach_pct": result.prob_kill_switch_breach_pct},
+        )
+        return result
+
+    def upload_custom_csv(self, req: CsvUploadRequest) -> CsvUploadResponse:
+        meta = parse_and_save_custom_csv(req.csv_text, req.filename)
+        self.audit.record(
+            category="SYSTEM",
+            severity="INFO",
+            event_code="CUSTOM_CSV_UPLOADED",
+            message_bn=(
+                f"কাস্টম ঐতিহাসিক CSV আপলোড সফল ({meta['filename']}): {meta['bars_loaded']}টি বার লোড হয়েছে "
+                f"({meta['start_timestamp']} → {meta['end_timestamp']})।"
+            ),
+            metadata=meta,
+        )
+        return CsvUploadResponse(
+            filename=meta["filename"],
+            bars_loaded=meta["bars_loaded"],
+            start_timestamp=meta["start_timestamp"],
+            end_timestamp=meta["end_timestamp"],
+            min_close=meta["min_close"],
+            max_close=meta["max_close"],
+            walk_forward_ready=meta["walk_forward_ready"],
+            message_bn=(
+                f"সফল! '{meta['filename']}' থেকে {meta['bars_loaded']}টি বৈধ OHLCV বার লোড হয়েছে। "
+                "এখন ব্যাকটেস্ট, তুলনামূলক পরীক্ষা, Monte Carlo ও পেপার রিপ্লেতে 'CUSTOM-CSV' বেছে নিন।"
+            ),
+        )
+
     # ---- Snapshot ----
     def _build_strategy_infos(self) -> list[StrategyInfo]:
         rl = self.rl_strategy
@@ -748,7 +857,7 @@ class PaperTradingEngine:
                 promotion_status="BASELINE_READY",
                 paper_usable=True,
                 live_usable=False,
-                last_validation_summary_bn="ডিফল্ট স্বচ্ছ বেসলাইন — পেপার-ট্রেডিংয়ের জন্য প্রস্তুত।",
+                last_validation_summary_bn="ডিফল্ট স্বচ্ছ ট্রেন্ড বেসলাইন — পেপার-ট্রেডিংয়ের জন্য প্রস্তুত।",
             ),
             StrategyInfo(
                 id="rsi_mean_reversion",
@@ -758,7 +867,27 @@ class PaperTradingEngine:
                 promotion_status="BASELINE_READY",
                 paper_usable=True,
                 live_usable=False,
-                last_validation_summary_bn="দ্বিতীয় রেঞ্জ-বাউন্ড বেসলাইন — পেপার-ট্রেডিংয়ের জন্য প্রস্তুত।",
+                last_validation_summary_bn="রেঞ্জ-বাউন্ড RSI বেসলাইন — পেপার-ট্রেডিংয়ের জন্য প্রস্তুত।",
+            ),
+            StrategyInfo(
+                id="macd_trend",
+                name_bn=self.strategies["macd_trend"].name_bn,
+                kind="baseline",
+                description_bn=self.strategies["macd_trend"].description_bn,
+                promotion_status="BASELINE_READY",
+                paper_usable=True,
+                live_usable=False,
+                last_validation_summary_bn="MACD মোমেন্টাম + ATR ভোলাটিলিটি-সমন্বিত সাইজিং বেসলাইন।",
+            ),
+            StrategyInfo(
+                id="bollinger_reversion",
+                name_bn=self.strategies["bollinger_reversion"].name_bn,
+                kind="baseline",
+                description_bn=self.strategies["bollinger_reversion"].description_bn,
+                promotion_status="BASELINE_READY",
+                paper_usable=True,
+                live_usable=False,
+                last_validation_summary_bn="বলিঞ্জার ব্যান্ড (20, 2σ) + ATR সাইজিং মিন-রিভার্শন বেসলাইন।",
             ),
             StrategyInfo(
                 id="rl_sandbox",
@@ -838,7 +967,8 @@ class PaperTradingEngine:
                 equity_curve=self.db.list_equity_points(limit=180),
                 recent_trades=self.db.list_trades(limit=50),
                 recent_audit_logs=self.db.list_audit_logs(limit=60),
-                available_symbols=SYMBOL_CATALOG,
+                available_symbols=get_symbol_catalog(),
+                custom_csv_info=get_custom_csv_info(),
             )
 
     async def background_loop(self, stop_event: asyncio.Event) -> None:

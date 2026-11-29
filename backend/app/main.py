@@ -13,17 +13,24 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.audit import utc_now_iso
 from app.config import PAPER_ONLY_BUILD, Settings, settings as default_settings
 from app.database import PaperDatabase
+from app.market_data import ensure_sample_csv
 from app.models import (
     AuditLogEntry,
     BacktestRequest,
     BacktestResponse,
+    CompareStrategiesRequest,
+    CompareStrategiesResponse,
+    CsvUploadRequest,
+    CsvUploadResponse,
     DashboardSnapshot,
     EmergencyStopRequest,
+    MonteCarloRequest,
+    MonteCarloResponse,
     PaperConfigUpdate,
     PaperTrade,
     ResetHaltRequest,
@@ -162,7 +169,7 @@ def create_app(
             return JSONResponse(status_code=403, content=payload)
         return payload
 
-    # ---- Backtest & Walk-Forward Validation ----
+    # ---- Backtest, Comparison, Monte Carlo & Walk-Forward Validation ----
     @app.post("/api/backtest/run", response_model=BacktestResponse)
     def run_backtest_endpoint(body: BacktestRequest) -> BacktestResponse:
         try:
@@ -170,10 +177,41 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/backtest/compare", response_model=CompareStrategiesResponse)
+    def compare_baselines_endpoint(body: CompareStrategiesRequest) -> CompareStrategiesResponse:
+        try:
+            return engine.execute_compare_baselines(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/walk-forward/run", response_model=WalkForwardResponse)
     def run_walk_forward_endpoint(body: WalkForwardRequest) -> WalkForwardResponse:
         try:
             return engine.execute_walk_forward(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/monte-carlo/run", response_model=MonteCarloResponse)
+    def run_monte_carlo_endpoint(body: MonteCarloRequest) -> MonteCarloResponse:
+        try:
+            return engine.execute_monte_carlo(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ---- Historical CSV Upload & Sample Download ----
+    @app.get("/api/data/sample-csv")
+    def download_sample_csv() -> PlainTextResponse:
+        csv_path = ensure_sample_csv()
+        return PlainTextResponse(
+            content=csv_path.read_text(encoding="utf-8"),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="sample_ohlcv.csv"'},
+        )
+
+    @app.post("/api/data/upload-csv", response_model=CsvUploadResponse)
+    def upload_custom_csv_endpoint(body: CsvUploadRequest) -> CsvUploadResponse:
+        try:
+            return engine.upload_custom_csv(body)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -1,8 +1,11 @@
 import type {
   AuditLogEntry,
   BacktestResponse,
+  CompareStrategiesResponse,
+  CsvUploadResponse,
   DashboardSnapshot,
   LiveBlockResponse,
+  MonteCarloResponse,
   PaperTrade,
   RiskLimits,
   StrategyId,
@@ -119,6 +122,39 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  compareBaselines: (body: {
+    symbol: SymbolId;
+    initial_capital: number;
+    fee_bps: number;
+    slippage_bps: number;
+  }) =>
+    request<CompareStrategiesResponse>('/api/backtest/compare', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  runMonteCarlo: (body: {
+    symbol: SymbolId;
+    strategy_id: StrategyId;
+    initial_capital: number;
+    fee_bps: number;
+    slippage_bps: number;
+    simulations: number;
+    rl_episodes?: number;
+  }) =>
+    request<MonteCarloResponse>('/api/monte-carlo/run', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  uploadCustomCsv: (body: { filename: string; csv_text: string }) =>
+    request<CsvUploadResponse>('/api/data/upload-csv', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  sampleCsvUrl: () => `${API_BASE}/api/data/sample-csv`,
 
   getTrades: (limit = 100) => request<PaperTrade[]>(`/api/trades?limit=${limit}`),
   getAuditLogs: (params?: { limit?: number; category?: string; severity?: string }) => {

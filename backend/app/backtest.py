@@ -14,14 +14,29 @@ from app.models import (
     BacktestMetrics,
     BacktestResponse,
     Bar,
+    CompareStrategiesResponse,
+    CompareStrategyRow,
     PaperTrade,
     RiskLimits,
     StrategyId,
 )
 from app.risk_engine import RiskEngine
 from app.strategies.base import BaseStrategy
-from app.strategies.baseline import RSIMeanReversionStrategy, SMACrossoverStrategy
+from app.strategies.baseline import (
+    BollingerReversionStrategy,
+    MACDTrendATRStrategy,
+    RSIMeanReversionStrategy,
+    SMACrossoverStrategy,
+)
 from app.strategies.rl_agent import RLSandboxStrategy
+
+
+BASELINE_STRATEGY_IDS: list[StrategyId] = [
+    "sma_crossover",
+    "rsi_mean_reversion",
+    "macd_trend",
+    "bollinger_reversion",
+]
 
 
 def create_strategy(strategy_id: StrategyId) -> BaseStrategy:
@@ -29,6 +44,10 @@ def create_strategy(strategy_id: StrategyId) -> BaseStrategy:
         return SMACrossoverStrategy()
     if strategy_id == "rsi_mean_reversion":
         return RSIMeanReversionStrategy()
+    if strategy_id == "macd_trend":
+        return MACDTrendATRStrategy()
+    if strategy_id == "bollinger_reversion":
+        return BollingerReversionStrategy()
     if strategy_id == "rl_sandbox":
         return RLSandboxStrategy()
     raise ValueError(f"অজানা স্ট্র্যাটেজি আইডি: {strategy_id}")
@@ -314,9 +333,64 @@ def run_backtest(
         bars_tested=len(bars) - start_idx,
         metrics=metrics,
         equity_curve=equity_points,
-        sample_trades=trades[-40:],
+        sample_trades=trades[-200:],
         disclaimer_bn=(
             "সতর্কতা: অতীত/সিমুলেটেড ব্যাকটেস্টের ফলাফল ভবিষ্যৎ লাভের কোনো নিশ্চয়তা দেয় না। "
             "ফি, স্লিপেজ ও ওভারফিটিং বাস্তব মার্কেটে রিটার্ন কমিয়ে দিতে পারে।"
+        ),
+    )
+
+
+def compare_baseline_strategies(
+    bars: list[Bar],
+    initial_capital: float = 10000.0,
+    fee_bps: float = 10.0,
+    slippage_bps: float = 5.0,
+    risk_limits: Optional[RiskLimits] = None,
+) -> CompareStrategiesResponse:
+    """Run all 4 transparent baseline strategies side-by-side on identical data and costs."""
+    rows: list[CompareStrategyRow] = []
+    benchmark_bh = 0.0
+    bars_tested = 0
+
+    for strat_id in BASELINE_STRATEGY_IDS:
+        strat = create_strategy(strat_id)
+        res = run_backtest(
+            bars=bars,
+            strategy=strat,
+            initial_capital=initial_capital,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            risk_limits=risk_limits,
+        )
+        m = res.metrics
+        benchmark_bh = m.benchmark_buy_hold_pct
+        bars_tested = res.bars_tested
+        rows.append(
+            CompareStrategyRow(
+                strategy_id=strat_id,
+                name_bn=strat.name_bn,
+                net_return_pct=m.net_return_pct,
+                gross_return_pct=m.gross_return_pct,
+                cost_drag_pct=m.cost_drag_pct,
+                max_drawdown_pct=m.max_drawdown_pct,
+                sharpe_ratio=m.sharpe_ratio,
+                win_rate_pct=m.win_rate_pct,
+                total_trades=m.total_trades,
+                kill_switch_triggered=m.kill_switch_triggered,
+            )
+        )
+
+    rows.sort(key=lambda r: r.sharpe_ratio, reverse=True)
+    return CompareStrategiesResponse(
+        symbol=bars[0].symbol,
+        bars_tested=bars_tested,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        benchmark_buy_hold_pct=benchmark_bh,
+        rows=rows,
+        note_bn=(
+            "একই ঐতিহাসিক ডেটা, কমিশন ফি, স্লিপেজ এবং স্বাধীন ঝুঁকি সীমায় ৪টি বেসলাইন "
+            "স্ট্র্যাটেজির তুলনামূলক রিপোর্ট। অতীত ফলাফল ভবিষ্যৎ লাভের নিশ্চয়তা নয়।"
         ),
     )

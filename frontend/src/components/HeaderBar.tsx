@@ -25,7 +25,7 @@ interface HeaderBarProps {
 const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: 'overview', label: 'ড্যাশবোর্ড', icon: <LayoutDashboard className="h-4 w-4" /> },
   { key: 'risk', label: 'ঝুঁকি ইঞ্জিন', icon: <ShieldAlert className="h-4 w-4" /> },
-  { key: 'lab', label: 'ব্যাকটেস্ট ও RL ল্যাব', icon: <FlaskConical className="h-4 w-4" /> },
+  { key: 'lab', label: 'কোয়ান্ট ও RL ল্যাব', icon: <FlaskConical className="h-4 w-4" /> },
   { key: 'logs', label: 'ট্রেড ও অডিট লগ', icon: <ScrollText className="h-4 w-4" /> },
   { key: 'safety', label: 'নিরাপত্তা ও বাংলাদেশ গাইড', icon: <BookOpen className="h-4 w-4" /> },
 ];
@@ -60,7 +60,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b1120]/95 backdrop-blur">
       {/* Top safety banner */}
       <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-center text-xs text-amber-200">
-        <span className="font-semibold">নিরাপদ পেপার-ট্রেডিং সিমুলেশন (v1):</span> কোনো বাস্তব ব্রোকার সংযুক্ত নয়, কোনো আসল টাকা ঝুঁকিতে নেই এবং লাভের কোনো নিশ্চয়তা নেই।
+        <span className="font-semibold">নিরাপদ পেপার-ট্রেডিং সিমুলেশন (v1.1):</span> কোনো বাস্তব ব্রোকার সংযুক্ত নয়, কোনো আসল টাকা ঝুঁকিতে নেই এবং লাভের কোনো নিশ্চয়তা নেই।
       </div>
 
       <div className="mx-auto max-w-7xl px-4 py-3">

@@ -1,0 +1,37 @@
+# Environment secrets (কখনো Git-এ কমিট করবেন না!)
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local SQLite database & runtime logs
+backend/data/*.db
+backend/data/*.db-journal
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/logs/
+*.log
+
+# Frontend / Node
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+.vercel/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

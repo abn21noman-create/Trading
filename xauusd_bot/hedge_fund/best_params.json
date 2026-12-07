@@ -1,0 +1,29 @@
+{
+  "best": {
+    "alpha.use_deep": false,
+    "alpha.use_rl": true,
+    "alpha.use_ppo": true,
+    "alpha.use_ensemble": true,
+    "mtf.enabled": true,
+    "corr.enabled": false,
+    "sentiment.enabled": false,
+    "alpha.ema_fast": 18,
+    "alpha.ema_slow": 21,
+    "alpha.rsi_period": 21,
+    "alpha.signal_threshold": 0.2,
+    "alpha.w_trend": 0.5,
+    "alpha.w_reversion": 0.1,
+    "alpha.w_ml": 0.15,
+    "alpha.w_rl": 0.0,
+    "alpha.w_ppo": 0.2,
+    "risk.atr_sl_mult": 1.5,
+    "risk.atr_tp_mult": 3.0
+  },
+  "metrics": {
+    "profile": "full + ensemble",
+    "wf_sharpe": 2.13261472220382,
+    "wf_return": 0.06022936894482056,
+    "wf_maxdd": -0.03704234524371979,
+    "dsr": 1.0
+  }
+}

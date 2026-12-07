@@ -1,0 +1,17 @@
+{
+  "selected_pairs": [
+    "XAUUSDm",
+    "XAGUSDm",
+    "EURUSDm",
+    "GBPUSDm",
+    "USDJPYm",
+    "AUDUSDm",
+    "BTCUSDm",
+    "ETHUSDm",
+    "US30m",
+    "USTECm"
+  ],
+  "paused": false,
+  "close_all": false,
+  "stop": false
+}

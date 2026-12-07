@@ -1,0 +1,36 @@
+# ============================================================
+#  Gold AI Trading System — সব দরকারি library
+#  ইনস্টল:  pip install -r requirements.txt
+# ============================================================
+
+# ----- মূল (অবশ্যই লাগবে) -----
+pandas>=2.0
+numpy>=1.24
+
+# ----- আসল data (যেকোনো একটা যথেষ্ট; দুটোই থাকলে ভালো) -----
+MetaTrader5        # ⭐ Windows: বছরের পর বছর accurate broker data
+yfinance           # ফ্রি আসল Gold/forex/crypto (internet দিয়ে)
+
+# ----- ML / AI alpha -----
+scikit-learn       # ML, ensemble, MLP (থাকলে ভালো; fallback আছে)
+xgboost            # XGBoost alpha (fallback: sklearn GBM)
+torch              # ⭐ Deep LSTM/Transformer + DQN + PPO-এর আসল neural net
+                   #   (না থাকলে হালকা numpy/sklearn fallback চলবে)
+
+# ----- News / sentiment -----
+transformers       # FinBERT financial sentiment (fallback: keyword)
+
+# ----- Technical analysis (অতিরিক্ত, ঐচ্ছিক) -----
+# আমাদের সব indicator (RSI/MACD/ATR/Stochastic/ADX/CCI/Williams/MFI/VWAP/OBV)
+# pandas+numpy দিয়েই বানানো — কোনো extra TA library লাগে না।
+
+# ----- সহায়ক -----
+pytz               # timezone (MT5 date-range)
+matplotlib         # chart/plot (ঐচ্ছিক)
+requests           # API/news fetch
+
+# ----- ঐচ্ছিক: AI agent (local LLM) -----
+# Ollama আলাদাভাবে ইনস্টল করতে হয় (pip নয়): https://ollama.com
+#   তারপর:  ollama pull hermes3   ও   ollama serve
+# OpenAI ব্যবহার করলে: pip install openai  (key লাগে, ফ্রি নয়)
+python-dotenv      # .env ফাইল থেকে password/token লোড

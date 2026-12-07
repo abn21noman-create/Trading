@@ -1,0 +1,18 @@
+# Secrets — কখনো commit হবে না
+.env
+.env.*
+!.env.example
+**/.telegram_chat_id
+
+# Runtime output / personal trading records
+xauusd_bot/hedge_fund/engine_out.txt
+xauusd_bot/hedge_fund/live_status.json
+xauusd_bot/hedge_fund/trades_journal.csv
+*.log
+
+# Python / tooling
+__pycache__/
+*.pyc
+.venv/
+venv/
+google_drive/

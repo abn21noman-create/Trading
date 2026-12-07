@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walk-Forward Backtest (Out-of-Sample)</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+         background:#0f172a; color:#e2e8f0; margin:0; padding:24px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h2 { font-size:16px; margin:28px 0 12px; color:#94a3b8;
+        border-bottom:1px solid #1e293b; padding-bottom:6px; }
+  .sub { color:#64748b; font-size:13px; margin-bottom:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+           gap:12px; }
+  .card { background:#1e293b; border-radius:10px; padding:14px; }
+  .card-label { font-size:11px; color:#94a3b8; text-transform:uppercase;
+                 letter-spacing:.5px; }
+  .card-value { font-size:22px; font-weight:700; margin-top:4px; color:#fff; }
+  .chart { background:#1e293b; border-radius:10px; padding:16px; margin-top:12px; }
+  .note { background:#422006; border:1px solid #a16207; border-radius:10px;
+           padding:14px; margin-top:24px; font-size:13px; color:#fde68a; }
+  .verdict { font-size:18px; font-weight:700; padding:16px; border-radius:10px;
+              margin-top:20px; text-align:center; }
+</style></head>
+<body>
+  <h1>🏦 Walk-Forward Backtest (Out-of-Sample)</h1>
+  <div class="sub">Hedge-Fund Style XAUUSD Trading System — Performance Report</div>
+
+  <h2>📊 মূল Metrics</h2>
+  <div class="grid"><div class="card">
+      <div class="card-label">Total Return</div>
+      <div class="card-value" style="color:#0f172a">5.36%</div>
+    </div><div class="card">
+      <div class="card-label">Sharpe Ratio</div>
+      <div class="card-value" style="color:#0f172a">1.89</div>
+    </div><div class="card">
+      <div class="card-label">Sortino</div>
+      <div class="card-value" style="color:#0f172a">2.92</div>
+    </div><div class="card">
+      <div class="card-label">Max Drawdown</div>
+      <div class="card-value" style="color:#0f172a">-2.72%</div>
+    </div><div class="card">
+      <div class="card-label">Win Rate</div>
+      <div class="card-value" style="color:#dc2626">36.00%</div>
+    </div><div class="card">
+      <div class="card-label">Profit Factor</div>
+      <div class="card-value" style="color:#0f172a">1.10</div>
+    </div><div class="card">
+      <div class="card-label">Trades</div>
+      <div class="card-value" style="color:#0f172a">225</div>
+    </div><div class="card">
+      <div class="card-label">Deflated Sharpe</div>
+      <div class="card-value" style="color:#16a34a">1.00</div>
+    </div></div>
+
+  <h2>📈 Equity Curve (account balance)</h2>
+  <div class="chart"><svg viewBox="0 0 900 220" width="100%" height="220" preserveAspectRatio="none"><polygon points="4.0,220 4.0,192.2 72.6,209.7 141.2,199.3 209.8,161.8 278.5,216.0 347.1,16.6 415.7,35.9 484.3,4.0 552.9,82.1 621.5,50.0 690.2,83.9 758.8,11.9 827.4,17.5 896.0,44.9 896.0,220" fill="#22d3ee" opacity="0.15"/><polyline points="4.0,192.2 72.6,209.7 141.2,199.3 209.8,161.8 278.5,216.0 347.1,16.6 415.7,35.9 484.3,4.0 552.9,82.1 621.5,50.0 690.2,83.9 758.8,11.9 827.4,17.5 896.0,44.9" fill="none" stroke="#22d3ee" stroke-width="2"/></svg></div>
+
+  <h2>📉 Drawdown (%)</h2>
+  <div class="chart"><svg viewBox="0 0 900 160" width="100%" height="160" preserveAspectRatio="none"><polygon points="4.0,160 4.0,4.0 72.6,39.6 141.2,18.4 209.8,4.0 278.5,112.9 347.1,4.0 415.7,41.0 484.3,4.0 552.9,152.6 621.5,91.5 690.2,156.0 758.8,19.1 827.4,29.7 896.0,81.8 896.0,160" fill="#f87171" opacity="0.15"/><polyline points="4.0,4.0 72.6,39.6 141.2,18.4 209.8,4.0 278.5,112.9 347.1,4.0 415.7,41.0 484.3,4.0 552.9,152.6 621.5,91.5 690.2,156.0 758.8,19.1 827.4,29.7 896.0,81.8" fill="none" stroke="#f87171" stroke-width="2"/></svg></div>
+
+  <h2>💰 Trade P&L Distribution</h2>
+  <div class="chart"><svg viewBox="0 0 900 180" width="100%" height="180"><rect x="0.0" y="85.7" width="44.0" height="74.3" fill="#dc2626"/><rect x="45.0" y="97.1" width="44.0" height="62.9" fill="#dc2626"/><rect x="90.0" y="51.4" width="44.0" height="108.6" fill="#dc2626"/><rect x="135.0" y="0.0" width="44.0" height="160.0" fill="#dc2626"/><rect x="180.0" y="154.3" width="44.0" height="5.7" fill="#dc2626"/><rect x="225.0" y="160.0" width="44.0" height="0.0" fill="#dc2626"/><rect x="270.0" y="160.0" width="44.0" height="0.0" fill="#dc2626"/><rect x="315.0" y="160.0" width="44.0" height="0.0" fill="#16a34a"/><rect x="360.0" y="160.0" width="44.0" height="0.0" fill="#16a34a"/><rect x="405.0" y="160.0" width="44.0" height="0.0" fill="#16a34a"/><rect x="450.0" y="160.0" width="44.0" height="0.0" fill="#16a34a"/><rect x="495.0" y="157.1" width="44.0" height="2.9" fill="#16a34a"/><rect x="540.0" y="140.0" width="44.0" height="20.0" fill="#16a34a"/><rect x="585.0" y="105.7" width="44.0" height="54.3" fill="#16a34a"/><rect x="630.0" y="108.6" width="44.0" height="51.4" fill="#16a34a"/><rect x="675.0" y="148.6" width="44.0" height="11.4" fill="#16a34a"/><rect x="720.0" y="134.3" width="44.0" height="25.7" fill="#16a34a"/><rect x="765.0" y="128.6" width="44.0" height="31.4" fill="#16a34a"/><rect x="810.0" y="140.0" width="44.0" height="20.0" fill="#16a34a"/><rect x="855.0" y="145.7" width="44.0" height="14.3" fill="#16a34a"/><line x1="0" y1="160" x2="900" y2="160" stroke="#94a3b8"/></svg></div>
+
+  
+        <h2>📈 Walk-Forward প্রতি Fold-এর Return (6/13 fold লাভজনক)</h2>
+        <div class="chart"><svg viewBox="0 0 900 200" width="100%" height="200"><rect x="1.0" y="100.0" width="67.2" height="7.5" fill="#dc2626"/><text x="34.6" y="198" font-size="9" fill="#64748b" text-anchor="middle">1</text><rect x="70.2" y="95.5" width="67.2" height="4.5" fill="#16a34a"/><text x="103.8" y="198" font-size="9" fill="#64748b" text-anchor="middle">2</text><rect x="139.5" y="83.9" width="67.2" height="16.1" fill="#16a34a"/><text x="173.1" y="198" font-size="9" fill="#64748b" text-anchor="middle">3</text><rect x="208.7" y="100.0" width="67.2" height="22.9" fill="#dc2626"/><text x="242.3" y="198" font-size="9" fill="#64748b" text-anchor="middle">4</text><rect x="277.9" y="14.0" width="67.2" height="86.0" fill="#16a34a"/><text x="311.5" y="198" font-size="9" fill="#64748b" text-anchor="middle">5</text><rect x="347.2" y="100.0" width="67.2" height="7.8" fill="#dc2626"/><text x="380.8" y="198" font-size="9" fill="#64748b" text-anchor="middle">6</text><rect x="416.4" y="87.1" width="67.2" height="12.9" fill="#16a34a"/><text x="450.0" y="198" font-size="9" fill="#64748b" text-anchor="middle">7</text><rect x="485.6" y="100.0" width="67.2" height="31.3" fill="#dc2626"/><text x="519.2" y="198" font-size="9" fill="#64748b" text-anchor="middle">8</text><rect x="554.8" y="86.8" width="67.2" height="13.2" fill="#16a34a"/><text x="588.5" y="198" font-size="9" fill="#64748b" text-anchor="middle">9</text><rect x="624.1" y="100.0" width="67.2" height="13.8" fill="#dc2626"/><text x="657.7" y="198" font-size="9" fill="#64748b" text-anchor="middle">10</text><rect x="693.3" y="70.4" width="67.2" height="29.6" fill="#16a34a"/><text x="726.9" y="198" font-size="9" fill="#64748b" text-anchor="middle">11</text><rect x="762.5" y="100.0" width="67.2" height="2.2" fill="#dc2626"/><text x="796.2" y="198" font-size="9" fill="#64748b" text-anchor="middle">12</text><rect x="831.8" y="100.0" width="67.2" height="11.0" fill="#dc2626"/><text x="865.4" y="198" font-size="9" fill="#64748b" text-anchor="middle">13</text><line x1="0" y1="100.0" x2="900" y2="100.0" stroke="#94a3b8" stroke-width="1"/></svg></div>
+        <div class="sub">প্রতিটা bar = একটা out-of-sample সময়খণ্ড।
+        বেশি সবুজ ও স্থিতিশীল = বিশ্বাসযোগ্য strategy।</div>
+
+  
+        <h2>🎲 Monte Carlo (225 trades resampled)</h2>
+        <div class="grid">
+          <div class="card">
+      <div class="card-label">Median Final</div>
+      <div class="card-value" style="color:#0f172a">$5,265</div>
+    </div>
+          <div class="card">
+      <div class="card-label">5th %ile</div>
+      <div class="card-value" style="color:#0f172a">$4,611</div>
+    </div>
+          <div class="card">
+      <div class="card-label">95th %ile</div>
+      <div class="card-value" style="color:#0f172a">$5,896</div>
+    </div>
+          <div class="card">
+      <div class="card-label">Worst DD</div>
+      <div class="card-value" style="color:#0f172a">-21.3%</div>
+    </div>
+          <div class="card">
+      <div class="card-label">Prob Profit</div>
+      <div class="card-value" style="color:#16a34a">75.4%</div>
+    </div>
+        </div>
+
+  <div class="note">⚠️ <b>মনে রাখবেন:</b> ভালো backtest = ভবিষ্যৎ লাভের নিশ্চয়তা নয়।
+  In-sample-এ দারুণ কিন্তু walk-forward-এ খারাপ হলে সেটা overfitting।
+  সবসময় Demo/paper-এ অনেকদিন পরীক্ষা করুন। এই রিপোর্ট walk-forward (out-of-sample) ফলাফলের — এটাই বাস্তবের সবচেয়ে কাছাকাছি।</div>
+</body></html>

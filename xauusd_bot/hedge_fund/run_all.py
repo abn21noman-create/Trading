@@ -4,7 +4,7 @@
     python run_all.py
 
 যা চালু করে (একসাথে):
-  1. 🚀 Unified trading engine (background) — selected pair trade করে
+  1. 🚀 Bot v2 (bot.py) (background) — selected pair trade করে
   2. 📊 Web dashboard — http://localhost:8080 (pair select + analysis)
 
 dashboard-এ checkbox দিয়ে যেসব pair বাছবেন সেগুলোই trade হবে।
@@ -44,7 +44,7 @@ def main():
 
     # engine ও dashboard আলাদা process-এ চালাই
     print("\nTrading engine starting...")
-    engine = subprocess.Popen([sys.executable, "engine.py"], cwd=HERE)
+    engine = subprocess.Popen([sys.executable, "bot.py"], cwd=HERE)
     time.sleep(2)
     print("Web dashboard starting...")
     dash = subprocess.Popen([sys.executable, "web_dashboard.py"], cwd=HERE)
@@ -59,9 +59,13 @@ def main():
     try:
         # যেকোনো একটা মরে গেলে অন্যটাও থামাই
         while True:
-            if engine.poll() is not None:
-                log.warning("engine থেমে গেছে — restart হচ্ছে...")
-                engine = subprocess.Popen([sys.executable, "engine.py"], cwd=HERE)
+            code = engine.poll() if engine is not None else None
+            if code == 3:
+                log.error("bot fatal কারণে থেমেছে (demo নয়/আরেকটা bot চলছে) — restart নয়।")
+                engine = None
+            elif code is not None:
+                log.warning("bot থেমে গেছে — restart হচ্ছে...")
+                engine = subprocess.Popen([sys.executable, "bot.py"], cwd=HERE)
             if dash.poll() is not None:
                 log.warning("dashboard থেমে গেছে — restart হচ্ছে...")
                 dash = subprocess.Popen([sys.executable, "web_dashboard.py"], cwd=HERE)
@@ -69,6 +73,8 @@ def main():
     except KeyboardInterrupt:
         print("\nShutting down...")
         for p in (engine, dash):
+            if p is None:
+                continue
             try:
                 p.terminate()
             except Exception:

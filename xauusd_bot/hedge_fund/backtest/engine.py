@@ -26,7 +26,8 @@ log = get_logger("backtest")
 def _simulate(df_sig: pd.DataFrame, start_capital: float) -> dict:
     """একটা signal-যুক্ত DataFrame-এ trade simulate করে (price units)।"""
     c = CONFIG
-    contract = c.cost.contract_size
+    from instruments import offline_spec
+    contract = offline_spec(c.data.symbol).contract_size   # per-symbol
     equity = start_capital
     rm = RiskManager(start_capital)
 
@@ -73,7 +74,7 @@ def _simulate(df_sig: pd.DataFrame, start_capital: float) -> dict:
 
         # ---- নতুন trade খোলার সিদ্ধান্ত ----
         if position is None and signals[i] in ("BUY", "SELL"):
-            decision = rm.evaluate(equity, open_trades=0)
+            decision = rm.evaluate(equity, open_trades=0, auto_day=False)
             atr_price = max(0.10, atrs[i])                 # ATR ইতিমধ্যে price-এ
             if decision.allow_trade and expected_edge_covers_cost(
                     scores[i], atr_price, c.risk.atr_tp_mult, c.exec.lot_min):
@@ -154,7 +155,9 @@ def run_walk_forward(df: pd.DataFrame) -> dict:
         start += test
     eq = pd.Series(equity_points)
     ret = pd.Series(all_returns)
-    stats = metrics.summarize(eq, ret, all_trades, n_trials=max(1, fold))
+    # DSR-এ fold সংখ্যা নয় — আসল চেষ্টা করা config সংখ্যা (tune_best: 4×18=72)
+    stats = metrics.summarize(eq, ret, all_trades,
+                              n_trials=max(1, CONFIG.backtest.n_trials_tried))
     log.info(f"Walk-forward folds: {fold}")
     return {"equity": eq, "returns": ret, "trade_pnls": all_trades,
             "final_equity": equity, "stats": stats, "folds": fold,

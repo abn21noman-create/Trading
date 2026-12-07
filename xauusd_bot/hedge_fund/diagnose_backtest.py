@@ -85,7 +85,7 @@ def simulate(df_sig: pd.DataFrame, start_capital: float, daily_reset: bool = Fal
                 position = None
         rm.update_equity(equity)
         if position is None and signals[i] in ("BUY", "SELL"):
-            decision = rm.evaluate(equity, open_trades=0)
+            decision = rm.evaluate(equity, open_trades=0, auto_day=False)
             if not decision.allow_trade and "দৈনিক" in decision.reason:
                 blocked_daily += 1
             atr_price = max(0.10, atrs[i])

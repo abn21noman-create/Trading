@@ -17,3 +17,9 @@ __pycache__/
 venv/
 google_drive/
 xauusd_bot/hedge_fund/diagnose_results.json
+
+# Bot v2 runtime files
+xauusd_bot/hedge_fund/bot.lock
+xauusd_bot/hedge_fund/bot_state*.json
+xauusd_bot/hedge_fund/v2_research_results.json
+xauusd_bot/hedge_fund/*.log

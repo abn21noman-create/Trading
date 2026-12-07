@@ -88,7 +88,7 @@ class AlphaConfig:
     # ---- extra strategies (breakout / statarb / grid) ----
     use_extra_strategies: bool = True
     # ---- signal threshold: যত কম, তত বেশি trade (কিন্তু quality কমতে পারে) ----
-    signal_threshold: float = 0.00   # কম = বেশি trade (live-এ আরও active ট্রেডের জন্য)
+    signal_threshold: float = 0.15   # (legacy) 0.0 মানে প্রায় প্রতি bar-এ trade — বাড়ানো হলো
     # ---- signal blend weights (Inside the Black Box style) ----
     w_trend: float = 0.22
     w_reversion: float = 0.13
@@ -118,7 +118,7 @@ class CorrConfig:
 @dataclass
 class MTFConfig:
     """Multi-Timeframe Confirmation।"""
-    enabled: bool = False            # higher-TF trend filter disabled for immediate trading
+    enabled: bool = True             # higher-TF trend filter (legacy engine) — আবার চালু
     htf_multiplier: int = 16         # বর্তমান TF × এই গুণ ≈ higher TF (M15×16≈H4)
     strict: bool = False             # True হলে শুধু trend-aligned trade (flat-ও বাদ)
     use_real_htf: bool = False       # True => আসল H4 data; ⚠️ ফ্রি data-তে M15 মাত্র
@@ -144,29 +144,29 @@ class RiskConfig:
     daily_loss_limit: float = 0.03   # দিনে 3% লস হলে থামবে
     atr_sl_mult: float = 1.5         # SL = entry ± 1.5*ATR
     atr_tp_mult: float = 2.5         # TP = entry ± 2.5*ATR (R:R ≈ 1.67)
-    max_open_trades: int = 10        # একসাথে সর্বোচ্চ trade (বেশি active)
+    max_open_trades: int = 3         # একসাথে সর্বোচ্চ trade (আগে 10 — অতিরিক্ত ঝুঁকি)
     # drawdown-based de-risking (arxiv FinAgent থেকে নেওয়া)
     derisk_levels: tuple = ((0.01, 0.8), (0.02, 0.7), (0.03, 0.5))
     # ---- Gold-specific protective rules ----
-    two_loss_rule: bool = False      # বন্ধ — ভালো trade পেলেই নেবে (আপনার চাওয়া)
-    max_trades_per_day: int = 0      # 0 = সীমাহীন (যত ভালো signal তত trade)
+    two_loss_rule: bool = True       # পরপর ২ লস => সেদিন বন্ধ (revenge-trade রোধ)
+    max_trades_per_day: int = 3      # দিনে সর্বোচ্চ ৩ trade (আগে সীমাহীন — journal-এ ২৮৭টা/৩৮ ঘণ্টা)
 
 
 @dataclass
 class FilterConfig:
     """Gold trade-এর জন্য সুরক্ষা ফিল্টার (গবেষণা-ভিত্তিক)।"""
     # ---- Session filter (সময় GMT/UTC-তে) ----
-    use_session_filter: bool = False
+    use_session_filter: bool = True
     # London(8-16) + NY(13-21) overlap সবচেয়ে ভালো; Asian (0-7) এড়াই
     allowed_hours_utc: tuple = (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 
     # ---- Spread filter ----
-    use_spread_filter: bool = False
-    max_spread_price: float = 1000.0   # spread filter disabled for live trading
+    use_spread_filter: bool = True
+    max_spread_price: float = 0.60     # (legacy, gold) $0.60-এর বেশি spread হলে trade নয়
                                      # (news-এ gold spread 50+ pips হয়)
 
     # ---- News blackout (FOMC/NFP/CPI ইত্যাদির আশেপাশে trade বন্ধ) ----
-    use_news_filter: bool = False
+    use_news_filter: bool = True
     news_block_minutes: int = 20     # high-impact news-এর ±২০ মিনিট trade বন্ধ
     news_min_impact: str = "high"    # "high" / "medium" — কোন level আটকাবে
 
@@ -176,19 +176,20 @@ class CostConfig:
     # Gold-এর জন্য বাস্তবসম্মত খরচ (Exness raw spread account ধরে)
     # সব কিছু PRICE UNIT (ডলার) এককে — points নয়, যাতে কোনো ভুল না হয়।
     contract_size: float = 100.0     # 1.00 lot XAUUSD = 100 oz => $1 move = $100/lot
-    spread_price: float = 0.20       # গড় spread ($0.20 = 20 cents)
+    spread_price: float = 0.25       # গড় spread (Exness Standard XAUUSD ≈ $0.24)
     slippage_price: float = 0.10     # প্রতি দিকে গড় slippage ($)
-    commission_per_lot: float = 7.0  # round-turn commission ($ per 1.0 lot)
+    commission_per_lot: float = 0.0  # Exness Standard-এ commission নেই (spread-এ খরচ)
 
 
 @dataclass
 class ExecConfig:
     lot_min: float = 0.01
-    lot_max: float = 1.0
+    lot_max: float = 0.10
     lot_step: float = 0.01
     deviation: int = 20
     magic: int = 770077
-    dry_run: bool = False            # False = live trading mode (real orders enabled)
+    # ডিফল্ট DRY_RUN (paper)। demo-তে আসল order চাইলে .env-এ DRY_RUN=0 দিন।
+    dry_run: bool = field(default_factory=lambda: _env("DRY_RUN", "1") != "0")
     check_every_seconds: int = 15
     # ---- লাভ রক্ষার উন্নত feature (live-এ broker side) ----
     use_breakeven: bool = True       # লাভ হলে SL-কে entry-তে আনে (আর লস হবে না)
@@ -212,6 +213,7 @@ class BacktestConfig:
     wf_test: int = 250               # walk-forward test window (bars)
     wf_embargo: int = 10             # leakage ঠেকাতে gap
     initial_capital: float = 5000.0  # আপনার Demo account ব্যালেন্স ($5000)
+    n_trials_tried: int = 72         # optimizer-এ মোট কয়টা config চেষ্টা হয়েছে (DSR-এর জন্য)
     mc_runs: int = 500               # Monte Carlo simulation সংখ্যা
 
 
@@ -236,7 +238,9 @@ class SentimentConfig:
 class NotifyConfig:
     enabled: bool = True             # Telegram alert চালু
     token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN"))   # .env: TELEGRAM_BOT_TOKEN
-    chat_id: str = field(default_factory=lambda: _env("TELEGRAM_CHAT_ID"))   # ফাঁকা থাকলে auto খুঁজে নেবে (bot-এ "hi" পাঠান)
+    # বাধ্যতামূলক: আপনার নিজের chat_id। ফাঁকা থাকলে Telegram বন্ধ থাকে
+    # (আগে auto-detect হতো — যে কেউ প্রথমে message দিলে সে-ই bot নিয়ন্ত্রণ পেত!)
+    chat_id: str = field(default_factory=lambda: _env("TELEGRAM_CHAT_ID"))
     notify_signals: bool = True      # signal হলেও জানাবে
     notify_trades: bool = True       # trade খুললে জানাবে
     notify_risk: bool = True         # risk-stop হলে জানাবে
@@ -258,6 +262,45 @@ class AIAgentConfig:
     timeout: int = 30
 
 
+def _env_list(name: str, default: str) -> tuple:
+    return tuple(x.strip() for x in _env(name, default).split(",") if x.strip())
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(_env(name, str(default)) or default)
+    except ValueError:
+        return default
+
+
+@dataclass
+class BotConfig:
+    """
+    ⭐ নতুন bot.py (v2)-এর সব সেটিং: সহজ trend strategy + কঠোর risk।
+    কারণ ও প্রমাণ: docs/RESEARCH_AND_FIX_বাংলা.md
+    """
+    symbols: tuple = field(default_factory=lambda: _env_list("BOT_SYMBOLS", "XAUUSDm"))
+    timeframe: str = field(default_factory=lambda: _env("BOT_TIMEFRAME", "M15"))
+    history_bars: int = 1500             # signal-এর জন্য কত বন্ধ bar টানবে
+    risk_frac: float = field(default_factory=lambda: _env_float("BOT_RISK_PCT", 0.5) / 100)
+    max_risk_usd: float = field(default_factory=lambda: _env_float("BOT_MAX_RISK_USD", 50.0))
+    max_open_total: int = 3              # সব symbol মিলিয়ে সর্বোচ্চ খোলা position
+    max_per_symbol: int = 1              # এক symbol-এ একটাই position (আগে একই bar-এ ৫টা!)
+    max_trades_per_day: int = 3          # প্রতি symbol-এ দিনে সর্বোচ্চ নতুন trade
+    daily_loss_limit: float = 0.02       # দিনে equity 2% কমলে সেদিন আর নতুন trade নয়
+    max_dd_stop: float = 0.10            # peak থেকে 10% কমলে bot halt (হাতে reset লাগবে)
+    two_loss_rule: bool = True           # পরপর ২ লস => সেদিন বন্ধ
+    max_spread_mult: float = 2.5         # spread > গড়ের 2.5 গুণ => skip (fail-closed)
+    news_block_minutes: int = 30         # high-impact news-এর ±30 মিনিট নতুন trade নয়
+    news_fail_closed: bool = True        # calendar পুরোনো হলে US-data সময়ে (12-15 UTC) trade নয়
+    require_demo: bool = True            # 🔒 শুধু DEMO account — real account-এ চালু হবে না
+    magic: int = 770078                  # legacy (770077) থেকে আলাদা
+    deviation: int = 20
+    poll_seconds: int = 10               # কত সেকেন্ড পরপর নতুন bar দেখে
+    lock_file: str = "bot.lock"          # একসাথে দুটো bot চলা ঠেকায়
+    state_file: str = "bot_state.json"   # peak equity / halt অবস্থা restart-এও মনে রাখে
+
+
 @dataclass
 class Settings:
     data: DataConfig = field(default_factory=DataConfig)
@@ -274,6 +317,7 @@ class Settings:
     sentiment: SentimentConfig = field(default_factory=SentimentConfig)
     ai_agent: AIAgentConfig = field(default_factory=AIAgentConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
+    bot: BotConfig = field(default_factory=BotConfig)
 
 
 # গ্লোবাল একটাই instance — সব module এটা import করে

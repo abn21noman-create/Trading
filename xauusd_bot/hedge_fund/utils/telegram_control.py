@@ -92,7 +92,10 @@ def start_listener(state: ControlState) -> threading.Thread | None:
     n = CONFIG.notify
     if not n.enabled or not n.token:
         return None
-    my_chat = str(n.chat_id) if n.chat_id else auto_detect_chat_id()
+    my_chat = auto_detect_chat_id()   # শুধু .env-এর TELEGRAM_CHAT_ID
+    if not my_chat:
+        log.warning("🔒 TELEGRAM_CHAT_ID নেই — command listener চালু হবে না (নিরাপত্তা)।")
+        return None
 
     def loop():
         offset = None
@@ -114,7 +117,9 @@ def start_listener(state: ControlState) -> threading.Thread | None:
                 if not text:
                     continue
                 # নিরাপত্তা: শুধু নিজের chat থেকে command
-                if my_chat and chat_id and chat_id != str(my_chat):
+                # (আগে my_chat ফাঁকা হলে যে-কারো command মানত — এখন কঠোর মিল)
+                if chat_id != str(my_chat):
+                    log.warning(f"অচেনা chat ({chat_id}) থেকে command উপেক্ষা করা হলো।")
                     continue
                 reply = _handle(text, state)
                 if reply:

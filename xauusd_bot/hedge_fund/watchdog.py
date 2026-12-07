@@ -8,7 +8,7 @@ restart করে CPU/broker-কে অত্যাচার করে না)�
 চালাতে:  python watchdog.py
 বন্ধ করতে: Ctrl+C (watchdog ও child দুটোই থামে)
 
-এটা live_trade.py-কে একটা আলাদা process হিসেবে চালায় ও নজর রাখে।
+এটা bot.py-কে একটা আলাদা process হিসেবে চালায় ও নজর রাখে।
 """
 import subprocess
 import sys
@@ -17,7 +17,7 @@ import os
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TARGET = os.path.join(HERE, "live_trade.py")
+TARGET = os.path.join(HERE, "bot.py")   # একমাত্র entry point (v2)
 
 MAX_BACKOFF = 300          # সর্বোচ্চ ৫ মিনিট অপেক্ষা
 BASE_BACKOFF = 5           # শুরুতে ৫ সেকেন্ড
@@ -39,7 +39,7 @@ def try_notify(text):
 
 
 def main():
-    log("🛡️ Watchdog শুরু — live_trade.py নজরে রাখছি।")
+    log("🛡️ Watchdog শুরু — bot.py নজরে রাখছি।")
     try_notify("🛡️ <b>Watchdog চালু</b> — bot 24/7 নজরে।")
     backoff = BASE_BACKOFF
     restarts = 0
@@ -47,7 +47,7 @@ def main():
     try:
         while True:
             start = time.time()
-            log(f"▶️ live_trade.py চালু হচ্ছে (restart #{restarts})...")
+            log(f"▶️ bot.py চালু হচ্ছে (restart #{restarts})...")
             try:
                 proc = subprocess.run([sys.executable, TARGET], cwd=HERE)
                 code = proc.returncode
@@ -59,6 +59,10 @@ def main():
 
             ran_for = time.time() - start
 
+            if code == 3:
+                log("🛑 bot fatal কারণে থেমেছে (demo নয় / আরেকটা bot চলছে / config ভুল) — restart নয়।")
+                try_notify("🛑 <b>Bot থেমেছে</b> (fatal) — লগ দেখুন। auto-restart হবে না।")
+                break
             if code == 0:
                 log("✅ bot স্বাভাবিকভাবে থেমেছে (exit 0)। watchdog বন্ধ।")
                 break

@@ -31,24 +31,23 @@ def _round_lot(lot: float) -> float:
 
 
 def build_order(direction: str, equity: float, atr_price: float,
-                size_multiplier: float) -> Order:
+                size_multiplier: float, symbol: str | None = None) -> Order:
     """
     atr_price: বর্তমান ATR (ডলার এককে, যেমন 4.50 মানে $4.50)
     """
     r = CONFIG.risk
-    c = CONFIG.cost
-    sl_price = max(0.10, atr_price * r.atr_sl_mult)   # নূন্যতম $0.10
-    tp_price = max(0.10, atr_price * r.atr_tp_mult)
+    sl_price = atr_price * r.atr_sl_mult   # (আগে gold-এর জন্য min $0.10 — FX-এ ভুল)
+    tp_price = atr_price * r.atr_tp_mult
 
-    # ---- risk-based sizing ----
+    # ---- risk-based sizing (per-symbol spec; আগে সব symbol-এ gold-এর 100 ধরা হতো) ----
+    from instruments import offline_spec, round_lot_down
+    sym = symbol or CONFIG.data.symbol
+    spec = offline_spec(sym)
     risk_money = equity * r.risk_per_trade * size_multiplier
-    # SL hit হলে ক্ষতি = sl_price * contract_size * lot
-    loss_per_lot = sl_price * c.contract_size
-    if loss_per_lot <= 0:
-        lot = CONFIG.exec.lot_min
-    else:
-        lot = risk_money / loss_per_lot
-
-    lot = _round_lot(lot)
+    loss_per_lot = sl_price * spec.contract_size  # USD-quoted ধরে (legacy)
+    lot = round_lot_down(risk_money / loss_per_lot, spec) if loss_per_lot > 0 else 0.0
+    lot = min(lot, CONFIG.exec.lot_max)
+    if lot < spec.volume_min:
+        lot = 0.0   # min lot-এ ঝুঁকি সীমা ছাড়ায় => trade নয় (broker 0 lot বাতিল করে)
     return Order(direction, lot, sl_price, tp_price,
-                 f"risk${risk_money:.0f} sl=${sl_price:.2f} tp=${tp_price:.2f} lot={lot}")
+                 f"{sym} risk${risk_money:.0f} sl={sl_price:.5g} tp={tp_price:.5g} lot={lot}")

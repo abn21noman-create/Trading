@@ -11,6 +11,11 @@ settings.py-তে দিন:
 চালাতে:  python multi_trade.py
 নিরাপত্তা: exec.dry_run = True রেখে আগে test করুন।
 """
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import legacy_guard as _lg
+_lg.check(_os.path.basename(__file__))
+
 import time
 from datetime import datetime
 

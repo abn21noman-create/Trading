@@ -43,8 +43,18 @@ class RiskManager:
             return 0.0
         return (self.day_start_equity - equity) / self.day_start_equity
 
-    def evaluate(self, equity: float, open_trades: int) -> RiskDecision:
+    def _auto_roll_day(self, equity: float):
+        """আগে start_new_day কখনো ডাকা হতো না => daily loss limit কাজই করত না।"""
+        from datetime import datetime, timezone
+        today = datetime.now(timezone.utc).date()
+        if getattr(self, "_day", None) != today:
+            self._day = today
+            self.start_new_day(equity)
+
+    def evaluate(self, equity: float, open_trades: int, auto_day: bool = True) -> RiskDecision:
         r = CONFIG.risk
+        if auto_day:
+            self._auto_roll_day(equity)
 
         # --- হার্ড স্টপ: max drawdown ---
         dd = self.current_drawdown(equity)

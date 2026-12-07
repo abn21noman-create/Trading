@@ -23,3 +23,8 @@ xauusd_bot/hedge_fund/bot.lock
 xauusd_bot/hedge_fund/bot_state*.json
 xauusd_bot/hedge_fund/v2_research_results.json
 xauusd_bot/hedge_fund/*.log
+# Shadow learning (প্রতি মেশিনে আলাদা, runtime data)
+xauusd_bot/hedge_fund/learning/shadow_trades.csv
+xauusd_bot/hedge_fund/learning/shadow_state.json
+xauusd_bot/hedge_fund/learning/backfill_trades.csv
+xauusd_bot/hedge_fund/strategy_config.json

@@ -93,19 +93,30 @@ def save_state(path, st: dict):
     os.replace(tmp, path)
 
 
-def load_strategy_params() -> StrategyParams:
-    """strategy_config.json থাকলে সেটা (validated config), নাহলে DEFAULT।"""
-    if os.path.exists(STRATEGY_FILE):
-        try:
-            with open(STRATEGY_FILE, encoding="utf-8") as f:
-                d = json.load(f)
-            p = StrategyParams(**{k: v for k, v in d.items()
-                                  if k in StrategyParams.__dataclass_fields__})
-            log.info(f"📄 strategy_config.json: {p.label()}")
-            return p
-        except Exception as e:
-            log.error(f"strategy_config.json ভুল ({e}) — DEFAULT ব্যবহার।")
-    return DEFAULT_PARAMS
+def _mk_params(d: dict) -> StrategyParams:
+    return StrategyParams(**{k: v for k, v in d.items() if k in StrategyParams.__dataclass_fields__})
+
+
+def load_strategy_config() -> tuple[StrategyParams, dict]:
+    """
+    strategy_config.json (learning/learn.py লেখে):
+      {"default": {...}, "per_symbol": {"XAUUSDm": {...}}}
+    না থাকলে DEFAULT_PARAMS। return: (default, {symbol: params})
+    """
+    if not os.path.exists(STRATEGY_FILE):
+        return DEFAULT_PARAMS, {}
+    try:
+        with open(STRATEGY_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if "default" in d or "per_symbol" in d:
+            default = _mk_params(d["default"]) if d.get("default") else DEFAULT_PARAMS
+            per = {s: _mk_params(p) for s, p in (d.get("per_symbol") or {}).items()}
+        else:                                   # পুরোনো flat format
+            default, per = _mk_params(d), {}
+        return default, per
+    except Exception as e:
+        log.error(f"strategy_config.json ভুল ({e}) — DEFAULT ব্যবহার।")
+        return DEFAULT_PARAMS, {}
 
 
 # ═════════════════════════ news filter (fail-closed) ═════════════════════════
@@ -249,7 +260,13 @@ class PaperBook:
 # ═════════════════════════ the bot ═════════════════════════
 class Bot:
     def __init__(self):
-        self.params = load_strategy_params()
+        self.params, self.per_symbol = load_strategy_config()
+        self.shadow = None
+        if B.shadow_learning:
+            from learning.shadow import ShadowLearner
+            self.shadow = ShadowLearner(max_trades_per_day=B.max_trades_per_day)
+        self._bars_cache = {}
+        self._df_store = {}
         # paper ও demo-র state আলাদা ফাইলে (mode বদলালে peak equity গুলিয়ে না যায়)
         base, ext = os.path.splitext(B.state_file)
         mode = "paper" if CONFIG.exec.dry_run else "demo"
@@ -265,7 +282,7 @@ class Bot:
 
     # ---------- setup ----------
     def start(self) -> bool:
-        live_ok = self.broker.connect(list(B.symbols))
+        live_ok = self.broker.connect(sorted(set(B.symbols) | set(B.shadow_symbols)))
         if not live_ok:
             if self.broker.mt5 is not None and B.require_demo:
                 # MT5 আছে কিন্তু connect/demo যাচাই ব্যর্থ => কখনো চালাব না
@@ -292,7 +309,9 @@ class Bot:
             log.warning(f"Telegram listener চালু হয়নি: {e}")
         mode = "🧪 DRY_RUN (paper)" if CONFIG.exec.dry_run else "🟢 DEMO (আসল demo order)"
         msg = (f"🤖 <b>Bot v2 চালু</b> | {mode}\nSymbols: {', '.join(B.symbols)} | "
-               f"TF {B.timeframe}\nStrategy: {self.params.label()} | risk {B.risk_frac:.2%}/trade")
+               f"TF {B.timeframe}\nStrategy: {self.params.label()} | risk {B.risk_frac:.2%}/trade\n"
+               f"👻 Shadow learning: {len(B.shadow_symbols) if self.shadow else 0} symbol × "
+               f"12 variant (virtual)")
         log.info(msg.replace("<b>", "").replace("</b>", ""))
         if CONFIG.notify.notify_risk:
             tg_send(msg)
@@ -300,12 +319,53 @@ class Bot:
 
     # ---------- data ----------
     def bars(self, symbol):
+        if symbol in self._bars_cache:
+            return self._bars_cache[symbol]
         if self.broker.connected:
-            return self.broker.closed_bars(symbol, B.timeframe, B.history_bars)
+            # সস্তা যাচাই: শেষ বন্ধ bar বদলায়নি => আগের data-ই (MT5-এ চাপ কম)
+            tip = self.broker.closed_bars(symbol, B.timeframe, 1)
+            old = self._df_store.get(symbol)
+            if tip is not None and old is not None and len(old) and \
+                    old["time"].iloc[-1] == tip["time"].iloc[-1]:
+                df = old
+            else:
+                df = self.broker.closed_bars(symbol, B.timeframe, B.history_bars)
+                if df is not None:
+                    self._df_store[symbol] = df
+            self._bars_cache[symbol] = df
+            return df
         from data.feed import get_bars_for_symbol
         df = get_bars_for_symbol(symbol)
         # শেষ bar forming হতে পারে => বাদ দিই
         return df.iloc[:-1].tail(B.history_bars).reset_index(drop=True)
+
+    def params_for(self, symbol) -> StrategyParams:
+        return self.per_symbol.get(symbol, self.params)
+
+    def trade_symbols(self) -> list:
+        """BOT_SYMBOLS + learning-এ promote হওয়া symbol (auto_promote চালু থাকলে)।"""
+        out = list(B.symbols)
+        if B.auto_promote:
+            out += [s for s in self.per_symbol if s not in out]
+        return out
+
+    def run_learning(self):
+        """দিনে একবার: shadow ফল যাচাই, পাস করলে promote, খারাপ হলে demote।"""
+        if self.shadow is None:
+            return
+        try:
+            from learning.learn import run_learning, summary_text
+            tab, t_crit, changes = run_learning(
+                apply=B.auto_promote, min_trades=B.learn_min_trades,
+                min_days=B.learn_min_days, n_symbols=len(B.shadow_symbols))
+            txt = summary_text(tab, t_crit, changes)
+            log.info(txt.replace("<b>", "").replace("</b>", ""))
+            if changes:
+                self.params, self.per_symbol = load_strategy_config()
+            if CONFIG.notify.notify_risk:
+                tg_send(txt)
+        except Exception as e:
+            log.warning(f"learning ব্যর্থ: {e}")
 
     def spec(self, symbol):
         return live_spec(symbol, self.broker.mt5) if self.broker.connected else offline_spec(symbol)
@@ -323,6 +383,7 @@ class Bot:
         if st.get("day") != today:
             st.update(day=today, day_start_equity=eq, consec_losses=0, trades_today={})
             log.info(f"📅 নতুন দিন {today} | শুরু equity ${eq:,.2f}")
+            self.run_learning()
 
     def track_closes(self, eq):
         st = self.state
@@ -379,16 +440,17 @@ class Bot:
             return                                   # নতুন বন্ধ bar নেই
         self.last_bar[symbol] = bar_t
         spec = self.spec(symbol)
-        dec = latest_decision(df, self.params, spec.session_hours_utc)
+        P = self.params_for(symbol)
+        dec = latest_decision(df, P, spec.session_hours_utc)
         last = df.iloc[-1]
         if self.paper is not None:
             self.paper.check_stops(symbol, last)
 
         info = {"symbol": symbol, "price": round(dec["close"], 5), "close": dec["close"],
                 "direction": dec["action"], "signal": dec["action"], "probability": 0,
-                "horizon_hours": self.params.lookback_h,
-                "target_usd": round(self.params.stop_atr * dec["atr"], 4),
-                "target_price": "-", "rsi": "-", "trend": self.params.kind,
+                "horizon_hours": P.lookback_h,
+                "target_usd": round(P.stop_atr * dec["atr"], 4),
+                "target_price": "-", "rsi": "-", "trend": P.kind,
                 "bar": bar_t, "blocked": "", "trading": False}
 
         # ---- খোলা position: exit / trailing ----
@@ -401,7 +463,7 @@ class Bot:
                 self.book.close(p, "signal_exit")
                 continue
             if dec["atr"] > 0:
-                trail = dec["close"] - p["dir"] * self.params.stop_atr * dec["atr"]
+                trail = dec["close"] - p["dir"] * P.stop_atr * dec["atr"]
                 better = (p["dir"] > 0 and trail > (p["sl"] or 0)) or \
                          (p["dir"] < 0 and (not p["sl"] or trail < p["sl"]))
                 if better:
@@ -443,7 +505,7 @@ class Bot:
             self.analyses[symbol] = info
             return
 
-        sl_dist = self.params.stop_atr * dec["atr"]
+        sl_dist = P.stop_atr * dec["atr"]
         sz = size_position(eq, B.risk_frac, sl_dist, dec["close"], spec, B.max_risk_usd,
                            mt5=self.broker.mt5 if self.broker.connected else None,
                            direction=dec["action"])
@@ -458,7 +520,7 @@ class Bot:
             try:
                 from utils.journal import log_event
                 log_event("OPEN", dec["action"], sz.lot, dec["close"], sl_dist, 0, 0, eq,
-                          note=f"v2 {symbol} {self.params.label()} risk=${sz.risk_usd:.2f}")
+                          note=f"v2 {symbol} {P.label()} risk=${sz.risk_usd:.2f}")
             except Exception:
                 pass
             if CONFIG.notify.notify_trades:
@@ -489,7 +551,7 @@ class Bot:
                 "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "mode": "DRY_RUN" if CONFIG.exec.dry_run else "DEMO",
                 "equity": round(eq, 2), "open_trades": len(self.book.positions()),
-                "paused": paused, "selected_pairs": list(B.symbols),
+                "paused": paused, "selected_pairs": self.trade_symbols(),
                 "halted": self.state.get("halted", False),
                 "analyses": [{k: v for k, v in a.items() if k != "close"}
                              for a in self.analyses.values()],
@@ -514,12 +576,24 @@ class Bot:
         gate_ok, gate_reason = self.risk_gate(eq)
         if dash_paused:
             gate_ok, gate_reason = False, "⏸️ dashboard pause"
-        for s in B.symbols:
+        self._bars_cache = {}
+        for s in self.trade_symbols():
             try:
-                self.process_symbol(s, now, eq, gate_ok, gate_reason, s in active)
+                self.process_symbol(s, now, eq, gate_ok, gate_reason,
+                                    s in active or s in self.per_symbol)
             except Exception as e:
                 log.exception(f"{s}: ত্রুটি {e}")
                 self.analyses[s] = {"symbol": s, "error": str(e)[:120]}
+        if self.shadow is not None:                # 👻 virtual learning (order যায় না)
+            n_closed = 0
+            for s in B.shadow_symbols:
+                try:
+                    n_closed += self.shadow.update(s, self.bars(s))
+                except Exception as e:
+                    log.warning(f"shadow {s}: {e}")
+            self.shadow.save()
+            if n_closed:
+                log.info(f"👻 shadow: {n_closed}টা virtual trade বন্ধ হলো (learning data)")
         self.track_closes(self.equity())
         self.write_status(self.equity(), dash_paused)
         save_state(self.state_path, self.state)

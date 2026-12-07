@@ -297,6 +297,14 @@ class BotConfig:
     magic: int = 770078                  # legacy (770077) থেকে আলাদা
     deviation: int = 20
     poll_seconds: int = 10               # কত সেকেন্ড পরপর নতুন bar দেখে
+    # ---- 👻 Shadow learning: সব variant × সব symbol virtual trade => নিজে শেখা ----
+    shadow_learning: bool = True
+    shadow_symbols: tuple = field(default_factory=lambda: _env_list(
+        "BOT_SHADOW_SYMBOLS",
+        "XAUUSDm,XAGUSDm,EURUSDm,GBPUSDm,USDJPYm,AUDUSDm,BTCUSDm,ETHUSDm,US30m,USTECm"))
+    auto_promote: bool = field(default_factory=lambda: _env("BOT_AUTO_PROMOTE", "1") != "0")
+    learn_min_trades: int = 50           # promote-এর আগে ন্যূনতম forward shadow trade
+    learn_min_days: int = 30             # ন্যূনতম forward দিন
     lock_file: str = "bot.lock"          # একসাথে দুটো bot চলা ঠেকায়
     state_file: str = "bot_state.json"   # peak equity / halt অবস্থা restart-এও মনে রাখে
 

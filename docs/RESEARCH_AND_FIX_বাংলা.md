@@ -135,7 +135,7 @@
 cd xauusd_bot/hedge_fund
 copy .env.example .env          # Windows (Linux/mac: cp)
 pip install -r requirements.txt
-python -m unittest discover -s tests -v   # ১৭টা test (MT5 ছাড়াই চলে)
+python -m unittest discover -s tests -v   # ২১টা test (MT5 ছাড়াই চলে)
 python run_v2_research.py                 # সৎ backtest (এই রিপোর্টের সংখ্যা)
 python bot.py --once                      # একবার যাচাই
 python start.py                           # doctor + watchdog + bot
@@ -147,5 +147,39 @@ python start.py                           # doctor + watchdog + bot
 - আসল MT5 terminal-এ এই কোড পরীক্ষা করা যায়নি (sandbox-এ Windows/MT5 নেই)। broker ও bot-এর live path `FakeMT5` দিয়ে test করা হয়েছে। প্রথমবার demo-তে লগ খেয়াল করে দেখুন।
 - spread-এর মানগুলো আনুমানিক। live-এ আসল tick spread দেখে filter হয়।
 - পুরোনো ML/RL কোড রেখে দেওয়া হয়েছে, তবে বন্ধ (শুধু `LEGACY_ENGINE=1` দিলে চলে, তাও জোর করে DRY_RUN-এ)।
+
+---
+
+## ৬. 👻 Shadow Learning — "বেশি বেশি trade করে নিজে শেখা" (নিরাপদ রূপ)
+
+**ধারণা:** bot প্রতিটা নতুন বন্ধ candle-এ **১০টা symbol × ১২টা strategy variant = ১২০টা "ছায়া" account** একসাথে চালায়। এগুলো **virtual**, কোনো order যায় না।
+- ফলে দিনে অনেক trade-এর data জমে, অথচ account-এর ঝুঁকি শূন্য।
+- ফল মাপা হয় R-এ (1R = entry-র সময় SL পর্যন্ত দূরত্ব)। তাই $5,000-এর min-lot সমস্যা শেখায় বাধা দেয় না।
+- প্রতিটা trade থেকে spread ও slippage-এর খরচ বাদ দেওয়া হয়।
+
+**প্রতিদিন একবার bot নিজে থেকে `learning/learn.py` চালায়।** কোনো জোড়া promote হয় শুধু তখনই, যখন **সবগুলো** শর্ত পূরণ হয়:
+
+| শর্ত | কেন |
+|---|---|
+| ≥ ৫০টা forward trade এবং ≥ ৩০ দিন | অল্প data মানেই noise |
+| খরচ বাদে গড় R > 0, PF ≥ 1.1 | খরচ বাদ দিলে লাভ না থাকলে কোনো মূল্য নেই |
+| t-stat ≥ Bonferroni সীমা (১২০টা জোড়ায় ≈ ৩.৩) | ১২০টা একসাথে পরীক্ষা করলে কয়েকটা ভাগ্যক্রমেই ভালো দেখাবে |
+| প্রথম ও শেষ অর্ধেক দুটোতেই লাভ | স্থায়িত্ব যাচাই |
+
+- পাস করলে সেই symbol ও variant `strategy_config.json`-এ লেখা হয়। bot তখন সেখানে **demo order** দেয়, আর Telegram-এ জানায়।
+- পরে খারাপ হলে (শেষ ৫০টা trade-এ গড় R < 0) bot নিজে থেকেই সেটা **বাদ দেয়**।
+
+**ঐতিহাসিক data-য় pipeline test** (`python learning/learn.py --backfill`, প্রায় ২.৫ মাস):
+- মোট **5,137টা shadow trade** হয়েছে।
+- ১২০টা জোড়ার মধ্যে মাত্র **৩৯টা** লাভে ছিল।
+- খরচের আগে গড় +0.038R, খরচ 0.105R, ফলে **খরচের পরে −0.067R/trade**।
+- সেরা জোড়ার t = 1.6, অথচ পাস করতে লাগে 3.34। **একটাও পাস করেনি।**
+
+**শিক্ষা:** শুধু বেশি trade নিলেই শেখা হয় না। trade বাড়লে খরচও বাড়ে, আর কম data থেকে "শেখা" মানে আসলে ভাগ্য মুখস্থ করা (পুরোনো ML/RL bot ঠিক এটাই করেছিল)। Shadow learning আসল ঝুঁকি ছাড়াই data জমায়, আর **প্রমাণ পেলে তবেই** কিছু বদলায়। কয়েক মাস চললে হয় একটা টেকসই variant পাওয়া যাবে, নয়তো পরিষ্কার হবে যে এই বাজারে এই নিয়মে edge নেই। দুটো উত্তরই মূল্যবান।
+
+```bash
+python learning/learn.py             # এখন পর্যন্ত কী শিখেছে (রিপোর্ট)
+python learning/learn.py --backfill  # ঐতিহাসিক data-য় test (promotion-এ গোনা হয় না)
+```
 
 > ⚠️ এটা বিনিয়োগ পরামর্শ নয়। কোনো bot লাভের নিশ্চয়তা দেয় না।

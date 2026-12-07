@@ -263,7 +263,13 @@ class TestBotReplay(unittest.TestCase):
                                        trade_mode=0)
         fake.symbol_info_tick = lambda s: NS(bid=float(fake.bars[s]["close"].iloc[-1]),
                                              ask=float(fake.bars[s]["close"].iloc[-1]) + 0.2)
+        botmod.B.shadow_symbols = ("XAUUSDm",)
         b = botmod.Bot()
+        tmpd = tempfile.mkdtemp()
+        from learning.shadow import ShadowLearner
+        b.shadow = ShadowLearner(trades_csv=os.path.join(tmpd, "t.csv"),
+                                 state_json=os.path.join(tmpd, "s.json"))
+        b.per_symbol = {}
         b.params = StrategyParams(kind="ema", lookback_h=6, stop_atr=2.0, use_session=False)
         b.news.ok = lambda now: (True, "")
         b.control_flags = lambda: ({"XAUUSDm"}, False)
@@ -289,6 +295,59 @@ class TestBotReplay(unittest.TestCase):
         opens = [r for r in fake.sent if r["action"] == 1 and "position" not in r]
         self.assertGreater(len(opens), 0)
         self.assertTrue(all(r["magic"] == botmod.B.magic for r in opens))
+        self.assertTrue(os.path.exists(os.path.join(tmpd, "t.csv")))   # shadow data জমেছে
+        self.assertEqual(fake.sent and all("position" in r or r["action"] != 1 or
+                         r["magic"] == botmod.B.magic for r in fake.sent), True)
+
+
+class TestLearning(unittest.TestCase):
+    def _trades(self, mean, n=120, sym="XAUUSDm", cfg="donchian-L24h-S3", seed=0):
+        rng = np.random.default_rng(seed)
+        t = pd.date_range("2026-01-01", periods=n, freq="12h", tz="UTC")
+        return pd.DataFrame({"symbol": sym, "config": cfg, "exit_time": t,
+                             "r_net": rng.normal(mean, 1.0, n), "source": "forward"})
+
+    def test_noise_not_promoted(self):
+        from learning.learn import evaluate
+        tr = pd.concat([self._trades(0.0, cfg=p.label(), seed=i)
+                        for i, p in enumerate(__import__("strategy.trend").trend.PARAM_GRID)])
+        tab, tc = evaluate(tr, n_tested=120)
+        self.assertGreater(tc, 3.0)
+        self.assertEqual(int(tab["pass"].sum()), 0)   # খাঁটি ভাগ্য => কিছুই promote নয়
+
+    def test_real_edge_promoted_then_demoted(self):
+        from learning.learn import evaluate, decide
+        good = self._trades(0.6, n=150, seed=1)
+        tab, _ = evaluate(good, n_tested=120)
+        self.assertTrue(bool(tab["pass"].iloc[0]))
+        cfg, ch = decide(tab, {})
+        self.assertIn("XAUUSDm", cfg["per_symbol"])
+        bad = pd.concat([good, self._trades(-1.0, n=60, seed=2).assign(
+            exit_time=pd.date_range("2026-04-20", periods=60, freq="12h", tz="UTC"))])
+        tab2, _ = evaluate(bad, n_tested=120)
+        cfg2, ch2 = decide(tab2, cfg)
+        self.assertNotIn("XAUUSDm", cfg2["per_symbol"])   # খারাপ হলে নিজে বাদ
+
+    def test_too_few_days_not_promoted(self):
+        from learning.learn import evaluate
+        tr = self._trades(0.8, n=60)
+        tr["exit_time"] = pd.date_range("2026-01-01", periods=60, freq="1h", tz="UTC")
+        tab, _ = evaluate(tr, n_tested=120)
+        self.assertFalse(bool(tab["pass"].iloc[0]))       # ৩০ দিনের কম
+
+    def test_shadow_matches_trend(self):
+        import tempfile
+        from learning.shadow import ShadowLearner, backfill
+        d = tempfile.mkdtemp()
+        df = make_df(3000, seed=7, drift=0.15)
+        p = StrategyParams(kind="donchian", lookback_h=12, stop_atr=2.0, use_session=False)
+        sl = ShadowLearner(grid=(p,), trades_csv=os.path.join(d, "t.csv"),
+                           state_json=os.path.join(d, "s.json"))
+        n = backfill("XAUUSDm", df, sl)
+        self.assertGreater(n, 5)
+        tr = pd.read_csv(os.path.join(d, "t.csv"))
+        self.assertGreater(tr["r_net"].mean(), 0)          # শক্ত uptrend => লাভ
+        self.assertTrue((tr["r_cost"] > 0).all())          # খরচ সবসময় বাদ
 
 
 class TestTelegramSecurity(unittest.TestCase):

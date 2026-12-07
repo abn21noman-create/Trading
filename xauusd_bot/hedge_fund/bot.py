@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from settings import CONFIG  # noqa: E402
-from instruments import offline_spec, live_spec  # noqa: E402
+from instruments import offline_spec, live_spec, account_type  # noqa: E402
 from risk.sizing import size_position  # noqa: E402
 from strategy.trend import StrategyParams, DEFAULT_PARAMS, latest_decision  # noqa: E402
 from execution.broker import Broker  # noqa: E402
@@ -262,6 +262,7 @@ class Bot:
     def __init__(self):
         self.params, self.per_symbol = load_strategy_config()
         self.shadow = None
+        self.learning_snapshot = {}                # dashboard/status-এ শেখার অগ্রগতি
         if B.shadow_learning:
             from learning.shadow import ShadowLearner
             self.shadow = ShadowLearner(max_trades_per_day=B.max_trades_per_day)
@@ -355,10 +356,16 @@ class Bot:
             return
         try:
             from learning.learn import run_learning, summary_text
-            tab, t_crit, changes = run_learning(
+            tab, t_crit, changes, pooled = run_learning(
                 apply=B.auto_promote, min_trades=B.learn_min_trades,
                 min_days=B.learn_min_days, n_symbols=len(B.shadow_symbols))
-            txt = summary_text(tab, t_crit, changes)
+            txt = summary_text(tab, t_crit, changes, pooled=pooled)
+            self.learning_snapshot = {
+                "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "trades": int(tab["n"].sum()) if not tab.empty else 0,
+                "pooled": pooled.head(12).round(3).to_dict("records") if not pooled.empty else [],
+                "pairs": tab.head(10).round(3).to_dict("records") if not tab.empty else [],
+                "changes": changes}
             log.info(txt.replace("<b>", "").replace("</b>", ""))
             if changes:
                 self.params, self.per_symbol = load_strategy_config()
@@ -555,6 +562,9 @@ class Bot:
                 "halted": self.state.get("halted", False),
                 "analyses": [{k: v for k, v in a.items() if k != "close"}
                              for a in self.analyses.values()],
+                "strategy": self.params.label(),
+                "account_type": account_type(),
+                "learning": self.learning_snapshot,
             })
         except Exception:
             pass

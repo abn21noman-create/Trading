@@ -93,7 +93,10 @@ class ShadowLearner:
             return 0
         o = df["open"].to_numpy(float); h = df["high"].to_numpy(float)
         l = df["low"].to_numpy(float); c = df["close"].to_numpy(float)
-        cost_px = spec.spread + 2 * spec.slippage
+        # খরচ price এককে: spread + দুই দিকের slippage + commission (lot প্রতি → unit প্রতি)
+        cost_px = spec.spread + 2 * spec.slippage + \
+            2 * spec.commission_per_lot_side / max(spec.contract_size, 1e-9) * \
+            (1.0 if spec.quote_ccy == "USD" else float(df["close"].iloc[-1]))
         closed = 0
         for p in self.grid:
             sig = compute_signals(df, p, spec.session_hours_utc)

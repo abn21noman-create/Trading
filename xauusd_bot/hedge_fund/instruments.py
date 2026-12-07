@@ -48,7 +48,7 @@ _BASE: dict[str, InstrumentSpec] = {
                              asset_class="metal"),
     "XAGUSD": InstrumentSpec("XAGUSD", 5_000, 0.035, 0.007, tick_size=0.001,
                              asset_class="metal"),
-    "EURUSD": _fx("EURUSD", 0.00012),
+    "EURUSD": _fx("EURUSD", 0.00010),   # Standard-এ পরীক্ষিত ≈ 0.8–1.1 pip
     "GBPUSD": _fx("GBPUSD", 0.00015),
     "AUDUSD": _fx("AUDUSD", 0.00012),
     "USDJPY": _fx("USDJPY", 0.015, quote="JPY", tick=0.001),
@@ -81,11 +81,42 @@ def base_symbol(symbol: str) -> str:
     return s
 
 
-def offline_spec(symbol: str) -> InstrumentSpec:
+# ---- Exness account type অনুযায়ী খরচ (গবেষণা: docs/RESEARCH_LOG_বাংলা.md) ----
+# XAUUSD-এর প্রকাশিত গড় (30 Sep 2026): Standard 24, Pro 16.8, Raw 8 (+$3.5/side),
+# Zero 4 (+$5.5/side) point। FX: Standard ≈ $8.9/lot, Raw ≈ $5.5/lot round-trip।
+# অন্য instrument-এ একই অনুপাত ধরা হয় (আনুমানিক); crypto/index-এ Raw/Zero-র
+# commission নিশ্চিত নয়, তাই সেখানে রক্ষণশীলভাবে Pro-র অনুপাত।
+_ACCOUNT_PROFILES = {
+    #            spread গুণক, commission per lot per side (metal/fx)
+    "standard": (1.00, 0.0),
+    "pro":      (0.70, 0.0),
+    "raw":      (0.33, 3.5),
+    "zero":     (0.17, 5.5),
+}
+
+
+def account_type() -> str:
+    import os
+    t = os.environ.get("BROKER_ACCOUNT_TYPE", "standard").strip().lower()
+    return t if t in _ACCOUNT_PROFILES else "standard"
+
+
+def offline_spec(symbol: str, account: str | None = None) -> InstrumentSpec:
     b = base_symbol(symbol)
     if b not in _BASE:
         raise KeyError(f"{symbol}: অজানা instrument — instruments.py-তে spec যোগ করুন।")
-    return replace(_BASE[b], symbol=symbol)
+    spec = replace(_BASE[b], symbol=symbol)
+    acc = account or account_type()
+    mult, comm = _ACCOUNT_PROFILES[acc]
+    if acc in ("raw", "zero") and spec.asset_class == "fx":
+        # FX: প্রকাশিত মোট খরচ EURUSD Standard ≈ $8.9 vs Raw ≈ $5.5 => মোট ≈ 0.6 গুণ
+        mult, comm = 0.6, 0.0
+    elif acc in ("raw", "zero") and spec.asset_class != "metal":
+        mult, comm = _ACCOUNT_PROFILES["pro"]
+    if acc != "standard":
+        spec = replace(spec, spread=spec.spread * mult, slippage=spec.slippage,
+                       commission_per_lot_side=comm)
+    return spec
 
 
 def live_spec(symbol: str, mt5) -> InstrumentSpec:

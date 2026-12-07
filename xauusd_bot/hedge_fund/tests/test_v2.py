@@ -335,6 +335,70 @@ class TestLearning(unittest.TestCase):
         tab, _ = evaluate(tr, n_tested=120)
         self.assertFalse(bool(tab["pass"].iloc[0]))       # ৩০ দিনের কম
 
+    def _pool(self, cfg_means: dict, n_per=40, syms=10, seed=0):
+        rng = np.random.default_rng(seed)
+        out = []
+        for ci, (cfg, mu) in enumerate(cfg_means.items()):
+            for si in range(syms):
+                t = pd.date_range("2026-01-01", periods=n_per, freq="2D", tz="UTC") + \
+                    pd.Timedelta(hours=si)
+                out.append(pd.DataFrame({"symbol": f"S{si}", "config": cfg, "exit_time": t,
+                                         "r_net": rng.normal(mu, 1.0, n_per),
+                                         "source": "forward"}))
+        return pd.concat(out, ignore_index=True)
+
+    def test_holm(self):
+        from learning.learn import holm_reject
+        r = holm_reject(np.array([0.001, 0.02, 0.04, 0.5]), 0.05)
+        self.assertEqual(list(r), [True, False, False, False])   # 0.02 > 0.05/3
+        r = holm_reject(np.array([0.001, 0.012, 0.02, 0.5]), 0.05)
+        self.assertEqual(list(r), [True, True, True, False])     # step-down
+
+    def test_pooled_noise_not_promoted(self):
+        from learning.learn import evaluate_v2
+        from strategy.trend import PARAM_GRID
+        tr = self._pool({p.label(): 0.0 for p in PARAM_GRID}, seed=3)
+        pairs, pooled = evaluate_v2(tr, n_symbols=10)
+        self.assertEqual(int(pairs["pass"].sum()) + int(pooled["pass"].sum()), 0)
+
+    def test_pooled_edge_becomes_default(self):
+        from learning.learn import evaluate_v2, decide
+        from strategy.trend import PARAM_GRID
+        means = {p.label(): 0.0 for p in PARAM_GRID}
+        means["donchian-L48h-S2"] = 0.35        # প্রতি জোড়ায় দুর্বল, মিলিয়ে শক্ত
+        tr = self._pool(means, seed=4)
+        pairs, pooled = evaluate_v2(tr, n_symbols=10)
+        self.assertEqual(int(pairs["pass"].sum()), 0)      # একা কোনো জোড়া প্রমাণ নয়
+        self.assertTrue(bool(pooled.iloc[0]["pass"]))
+        self.assertEqual(pooled.iloc[0]["config"], "donchian-L48h-S2")
+        cfg, ch = decide(pairs, {}, pooled)
+        self.assertEqual(cfg["default"]["lookback_h"], 48)
+        # পরে খারাপ => default বাদ
+        bad = self._pool({"donchian-L48h-S2": -0.8}, n_per=12, seed=5)
+        bad["exit_time"] = bad["exit_time"] + pd.Timedelta(days=100)
+        pairs2, pooled2 = evaluate_v2(pd.concat([tr, bad]), n_symbols=10)
+        cfg2, _ = decide(pairs2, cfg, pooled2)
+        self.assertNotIn("default", cfg2)
+
+    def test_pooled_needs_breadth(self):
+        from learning.learn import evaluate_v2
+        means = {"donchian-L48h-S2": 0.0}
+        tr = self._pool(means, n_per=60, seed=6)
+        m = tr["symbol"].isin(["S0", "S1"])
+        tr.loc[m, "r_net"] += 2.0                # শুধু ২টা symbol-এর ভাগ্য
+        _, pooled = evaluate_v2(tr, n_symbols=10)
+        self.assertFalse(bool(pooled.iloc[0]["pass"]))
+
+    def test_account_costs_ordered(self):
+        from instruments import offline_spec
+        for sym in ("XAUUSDm", "EURUSDm"):
+            c = {}
+            for acc in ("standard", "pro", "raw"):
+                s = offline_spec(sym, account=acc)
+                c[acc] = s.spread + 2 * s.commission_per_lot_side / s.contract_size
+            self.assertGreater(c["standard"], c["pro"])
+            self.assertGreaterEqual(c["pro"] + 1e-12, c["raw"])
+
     def test_shadow_matches_trend(self):
         import tempfile
         from learning.shadow import ShadowLearner, backfill

@@ -141,9 +141,13 @@ def main():
     ap.add_argument("--risk", type=float, default=0.005)
     ap.add_argument("--capital", type=float, default=5000.0)
     ap.add_argument("--timeframe", default="", help="যেমন H1 — data resample করে পরীক্ষা")
+    ap.add_argument("--account", default="", help="standard/pro/raw/zero (Exness খরচ)")
     ap.add_argument("--out", default=os.path.join(HERE, "v2_research_results.json"))
     a = ap.parse_args()
     cfg = BTConfig(risk_frac=a.risk, initial_capital=a.capital)
+    if a.account:
+        os.environ["BROKER_ACCOUNT_TYPE"] = a.account
+        print(f"💳 account type: {a.account}")
 
     results = []
     datasets = [(s, os.path.join(HERE, "data", f"{s}_real.csv")) for s in SYMBOLS]

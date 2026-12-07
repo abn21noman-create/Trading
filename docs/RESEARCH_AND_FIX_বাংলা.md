@@ -135,7 +135,7 @@
 cd xauusd_bot/hedge_fund
 copy .env.example .env          # Windows (Linux/mac: cp)
 pip install -r requirements.txt
-python -m unittest discover -s tests -v   # ২১টা test (MT5 ছাড়াই চলে)
+python -m unittest discover -s tests -v   # ২৬টা test (MT5 ছাড়াই চলে)
 python run_v2_research.py                 # সৎ backtest (এই রিপোর্টের সংখ্যা)
 python bot.py --once                      # একবার যাচাই
 python start.py                           # doctor + watchdog + bot
@@ -163,11 +163,13 @@ python start.py                           # doctor + watchdog + bot
 |---|---|
 | ≥ ৫০টা forward trade এবং ≥ ৩০ দিন | অল্প data মানেই noise |
 | খরচ বাদে গড় R > 0, PF ≥ 1.1 | খরচ বাদ দিলে লাভ না থাকলে কোনো মূল্য নেই |
-| t-stat ≥ Bonferroni সীমা (১২০টা জোড়ায় ≈ ৩.৩) | ১২০টা একসাথে পরীক্ষা করলে কয়েকটা ভাগ্যক্রমেই ভালো দেখাবে |
+| Holm সংশোধিত t-stat (১৩২টা পরীক্ষার family, সবচেয়ে কঠোর ধাপে ≈ ৩.৪) | ১২০টা একসাথে পরীক্ষা করলে কয়েকটা ভাগ্যক্রমেই ভালো দেখাবে |
 | প্রথম ও শেষ অর্ধেক দুটোতেই লাভ | স্থায়িত্ব যাচাই |
 
 - পাস করলে সেই symbol ও variant `strategy_config.json`-এ লেখা হয়। bot তখন সেখানে **demo order** দেয়, আর Telegram-এ জানায়।
 - পরে খারাপ হলে (শেষ ৫০টা trade-এ গড় R < 0) bot নিজে থেকেই সেটা **বাদ দেয়**।
+
+**আপগ্রেড (research round 2): "pooled" স্তর।** একটা জোড়ায় প্রমাণ জমতে কয়েক বছর লাগে (power analysis দেখুন `docs/RESEARCH_LOG_বাংলা.md`)। তাই এখন একটা variant-এর **সব symbol-এর trade একসাথে** পরীক্ষা হয় (১০ গুণ বেশি data)। শর্ত: উপরের সবগুলো, সঙ্গে ≥ ১৫০টা trade, ≥ ৬০% symbol-এ লাভ, এবং সেরা ২টা symbol বাদ দিলেও লাভ। পাস করলে সেই variant হয় bot-এর নতুন **default** strategy। পরে শেষ ১০০টা trade-এ গড় < 0 হলে নিজে থেকে বাদ যায়।
 
 **ঐতিহাসিক data-য় pipeline test** (`python learning/learn.py --backfill`, প্রায় ২.৫ মাস):
 - মোট **5,137টা shadow trade** হয়েছে।

@@ -16,3 +16,4 @@ __pycache__/
 .venv/
 venv/
 google_drive/
+xauusd_bot/hedge_fund/diagnose_results.json

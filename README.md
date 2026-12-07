@@ -2,6 +2,8 @@
 
 Google Drive-এর `Trading.rar` থেকে আনা মূল কোড: [`xauusd_bot/hedge_fund/`](xauusd_bot/hedge_fund/)
 
+📋 কোড রিভিউ ও ব্যাকটেস্ট রিপোর্ট: [`docs/CODE_REVIEW_AND_BACKTEST_বাংলা.md`](docs/CODE_REVIEW_AND_BACKTEST_বাংলা.md)
+
 শুরু করতে পড়ুন: [`xauusd_bot/hedge_fund/শুরু_এখানে.md`](xauusd_bot/hedge_fund/শুরু_এখানে.md) ও [`SETUP_GUIDE_বাংলা.md`](xauusd_bot/hedge_fund/SETUP_GUIDE_বাংলা.md)
 
 ## নিরাপত্তা

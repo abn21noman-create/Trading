@@ -190,11 +190,39 @@ class TestExtensionParity(unittest.TestCase):
                            text=True, check=True)
         return json.loads(r.stdout)
 
+    def test_js_unit_and_end_to_end_simulation(self):
+        """node unit টেস্ট + নকল Quotex পেজে পুরো extension (inject→core→model→content, স্ক্যানার সহ)।"""
+        for f in ("test_extension.js", "sim_content.js"):
+            r = subprocess.run([NODE, os.path.join(ROOT, "tests", f)], capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, f + "\n" + r.stdout[-2000:] + r.stderr[-2000:])
+
     def test_signals_match_python(self):
         for seed in (1, 2, 3):
             df = synth(3000, seed=seed)
             js = np.array(self._node("--signals", {"close": df.close.tolist()}), dtype=float)
             np.testing.assert_array_equal(js, rsi_bb_rev(df.close.values))
+
+    def test_features_and_model_match_python(self):
+        from qx.features import FEATURES, Logit, compute
+        df = synth(700, seed=11)
+        # বাস্তব ধাঁচের OHLC: শরীর/উইক বৈচিত্র্য যাতে প্যাটার্নগুলো ঘটে
+        rng = np.random.default_rng(4)
+        df["high"] = np.maximum(df.open, df.close) + rng.exponential(0.02, len(df))
+        df["low"] = np.minimum(df.open, df.close) - rng.exponential(0.02, len(df))
+        cs = [dict(t=int(t.timestamp()), o=o, h=h, l=l, c=c)
+              for t, o, h, l, c in zip(df.time, df.open, df.high, df.low, df.close)]
+        out = self._node("--features", {"candles": cs})
+        F = compute(df)
+        fired = 0
+        for k in FEATURES:
+            np.testing.assert_allclose(np.array(out["F"][k], float), F[k], rtol=1e-9, atol=1e-9, err_msg=k)
+            fired += int(np.abs(F[k]).sum() > 0)
+        self.assertEqual(fired, len(FEATURES))        # প্রতিটা প্যাটার্ন/ফিচার অন্তত একবার ঘটেছে
+        with open(os.path.join(ROOT, "research", "next_candle_model.json")) as fh:
+            m = json.load(fh)
+        L = Logit(); L.mu, L.sd, L.w, L.b = (np.array(m["mu"]), np.array(m["sd"]), np.array(m["w"]), m["b"])
+        np.testing.assert_allclose(np.array(out["p"]), L.prob_up(np.column_stack([F[k] for k in FEATURES])),
+                                   rtol=1e-9, atol=1e-12)
 
     def test_forward_matches_lab_next_open(self):
         df = synth(4000, seed=5)

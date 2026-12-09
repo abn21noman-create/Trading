@@ -1,0 +1,160 @@
+// End-to-end সিমুলেশন: নকল Quotex পেজ + নকল WebSocket সার্ভার → inject.js → content.js (core.js + model.js)
+// চালাও:  node quotex_bot/tests/sim_content.js     (exit code 0 = পাস)
+"use strict";
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const EXT = path.join(__dirname, "..", "extension");
+const src = (f) => fs.readFileSync(path.join(EXT, f), "utf8");
+
+// ---------------------------------------------------------------- নকল সময়
+let simMs = Date.UTC(2026, 10, 2, 9, 0, 0);
+class FakeDate extends Date {
+  constructor(...a) { if (a.length) super(...a); else super(simMs); }
+  static now() { return simMs; }
+}
+const intervals = [];
+const timeouts = [];
+const later = (f) => timeouts.push({ f, at: simMs + 50 });
+
+// ---------------------------------------------------------------- নকল DOM
+class El {
+  constructor(tag) { this.tag = tag; this.kids = {}; this.style = {}; this._html = ""; this.value = ""; this.checked = false; }
+  set innerHTML(h) {
+    this._html = h;
+    // id-ওয়ালা input-গুলোর value/checked ধরে রাখা (wire() এগুলো পড়ে)
+    for (const m of h.matchAll(/id="([^"]+)"[^>]*?(?:value="([^"]*)")?[^>]*?(checked)?>/g)) {
+      const k = this.q("#" + m[1]); if (m[2] !== undefined) k.value = m[2]; k.checked = !!m[3];
+    }
+  }
+  get innerHTML() { return this._html; }
+  q(sel) { return this.kids[sel] || (this.kids[sel] = new El("x")); }
+  querySelector(sel) { return this.q(sel); }
+  appendChild() {} remove() {} click() {} addEventListener() {}
+  getBoundingClientRect() { return { left: 0, top: 0 }; }
+}
+const box = new El("div");
+const body = new El("body");
+const document = { body, createElement: (t) => (t === "div" && !box.used ? ((box.used = true), box) : new El(t)) };
+
+// ---------------------------------------------------------------- window + message bus
+const listeners = [];
+const sentToServer = [];
+const win = {
+  location: { origin: "https://market-qx.info" },
+  addEventListener: (t, f) => { if (t === "message") listeners.push(f); },
+  postMessage: (data) => queue.push(data), // আসল ব্রাউজারের মতো অ্যাসিঙ্ক্রোনাস
+};
+const queue = [];
+function pump() {
+  while (queue.length) { const data = queue.shift(); for (const f of listeners.slice()) f({ source: win, data }); }
+}
+win.window = win;
+
+class FakeWS {
+  constructor(url) { this.url = url; this.readyState = 1; this.ls = []; FakeWS.last = this; }
+  addEventListener(t, f) { if (t === "message") this.ls.push(f); }
+  send(t) { sentToServer.push(t); onServerRequest(t); }
+  emit(text) { for (const f of this.ls) f({ data: text }); }
+}
+win.WebSocket = FakeWS;
+
+const storage = { qxr_cfg: { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, thresholdPct: 2 } };
+const chrome = { storage: { local: {
+  get: () => Promise.resolve(JSON.parse(JSON.stringify(storage))),
+  set: (o) => { Object.assign(storage, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
+} } };
+
+const ctx = vm.createContext({
+  window: win, document, chrome, Date: FakeDate, Math, JSON, Promise, URL: { createObjectURL: () => "", revokeObjectURL() {} },
+  Blob: class {}, TextDecoder, Reflect, Proxy, console, confirm: () => true,
+  setInterval: (f, ms) => intervals.push({ f, ms, next: simMs + ms }),
+  setTimeout: (f, ms) => timeouts.push({ f, at: simMs + (ms || 0) }),
+});
+ctx.globalThis = ctx;
+// MAIN world আর isolated world একই নকল window শেয়ার করে (বাস্তবে postMessage দিয়ে যোগাযোগ)
+vm.runInContext(src("inject.js"), ctx);
+for (const f of ["core.js", "model.js", "content.js"]) vm.runInContext(src(f), ctx);
+win.QXCore = win.QXCore || ctx.QXCore;
+
+// ---------------------------------------------------------------- সিন্থেটিক বাজার
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32); }
+const R = rng(7);
+const gauss = () => { let u = 0; for (let k = 0; k < 6; k++) u += R(); return u - 3; };
+const ASSETS = { EURUSD_otc: 1.08, AUDCAD: 0.9, GBPJPY_otc: 190 };      // প্রথম দুটো চার্টে খোলা (tick আসে)
+const SCAN_ONLY = "GBPJPY_otc";                                          // এটা শুধু "সব মার্কেট স্ক্যান"-এ আসে
+const price = Object.assign({}, ASSETS);
+const minuteBars = { [SCAN_ONLY]: [] };
+let curBar = null;
+
+function instrumentsFrame() {
+  const mk = (sym, pay, open) => { const a = new Array(30).fill(0); a[1] = sym; a[2] = sym; a[5] = pay; a[14] = open; a[18] = pay; a[21] = pay; return a; };
+  return "\u0004" + JSON.stringify([mk("EURUSD_otc", 92, true), mk("AUDCAD", 90, true), mk(SCAN_ONLY, 91, true), mk("CLOSED_otc", 95, false)]);
+}
+
+function onServerRequest(text) {
+  const m = JSON.parse(text.slice(2));
+  assert.strictEqual(m[0], "history/load");
+  const { asset, offset, index } = m[1];
+  const n = Math.floor(simMs / 1000);
+  const bars = (minuteBars[asset] || []).filter((b) => b.t >= n - offset && b.t + 60 <= n);
+  const reply = { asset, index, period: 60, data: bars.map((b) => [b.t, b.o, b.c, b.h, b.l]) };
+  later(() => FakeWS.last.emit('451-["history/load/reply",{"_placeholder":true,"num":0}]'), 50);
+  later(() => FakeWS.last.emit("\u0004" + JSON.stringify(reply)), 80);
+}
+
+// ---------------------------------------------------------------- চালাও
+const MINUTES = 420;
+(async () => {
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
+  ws.emit('451-["instruments/list",{"_placeholder":true,"num":0}]');
+  ws.emit(instrumentsFrame());
+  for (let s = 0; s < MINUTES * 60; s++) {
+    simMs += 1000;
+    const ts = simMs / 1000;
+    for (const sym of Object.keys(price)) {
+      const mr = sym === "AUDCAD" ? 0.0005 : 0.0;               // একটায় হালকা mean-reversion
+      price[sym] *= 1 + 0.00012 * gauss() - mr * (price[sym] / ASSETS[sym] - 1);
+    }
+    // স্ক্যান-অ্যাসেটের ১-মিনিট বার "সার্ভারে" জমে
+    const b = Math.floor(ts / 60) * 60, px = price[SCAN_ONLY];
+    if (!curBar || curBar.t !== b) { if (curBar) minuteBars[SCAN_ONLY].push(curBar); curBar = { t: b, o: px, h: px, l: px, c: px }; }
+    else { curBar.h = Math.max(curBar.h, px); curBar.l = Math.min(curBar.l, px); curBar.c = px; }
+    ws.emit("\u0004" + JSON.stringify([["EURUSD_otc", ts + 0.1, +price.EURUSD_otc.toFixed(5), 0], ["AUDCAD", ts + 0.2, +price.AUDCAD.toFixed(5), 1]]));
+    pump();
+    for (const t of timeouts.splice(0)) { if (t.at <= simMs + 1000) t.f(); else timeouts.push(t); }
+    pump();
+    for (const iv of intervals) if (simMs >= iv.next) { iv.next += iv.ms; iv.f(); }
+    pump();
+  }
+
+  const html = box.q("#qxr-live").innerHTML;
+  const dbg = {
+    sent: sentToServer.length,
+    scanCandles: (storage.qxr_candles || {})[SCAN_ONLY] ? storage.qxr_candles[SCAN_ONLY].length : 0,
+    done: (storage.qxr_done || []).length,
+    kinds: (storage.qxr_done || []).reduce((o, t) => ((o[t.kind + (t.otc ? "/otc" : "")] = (o[t.kind + (t.otc ? "/otc" : "")] || 0) + 1), o), {}),
+  };
+  console.log(JSON.stringify(dbg)); if (process.env.SIMDBG) console.log(html.replace(/<[^>]+>/g, " ").slice(0, 3000));
+
+  // ১) স্ক্যানার: শুধু history/load পাঠিয়েছে, বন্ধ অ্যাসেট চায়নি
+  assert.ok(sentToServer.length > MINUTES * 2, "scanner requests");
+  assert.ok(sentToServer.every((t) => t.startsWith('42["history/load",')));
+  assert.ok(!sentToServer.some((t) => t.includes("CLOSED_otc")));
+  // ২) স্ক্যান-অ্যাসেটের ক্যান্ডেল জমেছে, প্যানেলে আছে, বিশ্লেষণ চলছে
+  assert.ok(dbg.scanCandles > 300, "scan-only asset candles");
+  for (const s of Object.keys(ASSETS)) assert.ok(html.includes(s), "row " + s);
+  assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(html), "probability shown");
+  assert.ok(html.includes("পরের ক্যান্ডেল · OTC"), "stats line");
+  // ৩) ভার্চুয়াল ট্রেড: next1 আর rsibb দুটোই, স্ক্যান-অ্যাসেটেও
+  assert.ok((dbg.kinds["next1/otc"] || 0) > 5 && (dbg.kinds.next1 || 0) > 5, "next1 trades");
+  assert.ok((storage.qxr_done || []).some((t) => t.sym === SCAN_ONLY), "trades on scanned asset");
+  for (const t of storage.qxr_done) {
+    assert.ok([1, -1, 0].includes(t.res));
+    assert.strictEqual(t.expiry, t.kind === "next1" ? 1 : 3);
+  }
+  console.log("sim ok");
+})().catch((e) => { console.error(e); process.exit(1); });

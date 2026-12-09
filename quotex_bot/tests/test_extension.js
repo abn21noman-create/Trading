@@ -7,7 +7,7 @@ const vm = require("vm");
 const C = require(path.join(__dirname, "..", "extension", "core.js"));
 
 let passed = 0;
-const SIG_MODE = process.argv[2] === "--signals" || process.argv[2] === "--forward";
+const SIG_MODE = ["--signals", "--forward", "--features"].includes(process.argv[2]);
 function test(name, fn) {
   if (SIG_MODE) return;
   try { fn(); passed++; console.log("ok  -", name); }
@@ -94,7 +94,7 @@ test("inject.js hooks only socket.io and forwards frames, WebSocket still works"
   }
   FakeWS.OPEN = 1;
   const win = { WebSocket: FakeWS, location: { origin: "https://market-qx.info" },
-    postMessage: (m, o) => posted.push([m, o]) };
+    postMessage: (m, o) => posted.push([m, o]), addEventListener() {} };
   const ctx = { window: win, TextDecoder, Blob: class {}, Reflect, Proxy };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "inject.js"), "utf8"), ctx);
   const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
@@ -110,8 +110,68 @@ test("inject.js hooks only socket.io and forwards frames, WebSocket still works"
   assert.strictEqual(posted.length, 2);
 });
 
+test("inject.js command whitelist: only history/load can be sent", () => {
+  const sent = [];
+  class FakeWS {
+    constructor(url) { this.url = url; this.readyState = 1; }
+    addEventListener() {}
+    send(t) { sent.push(t); }
+  }
+  const handlers = [];
+  const win = { WebSocket: FakeWS, location: { origin: "o" }, postMessage() {},
+    addEventListener: (t, f) => handlers.push(f) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "inject.js"), "utf8"),
+    { window: win, TextDecoder, Blob: class {}, Reflect, Proxy });
+  new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
+  const cmd = (text) => handlers.forEach((f) => f({ source: win, data: { __qxr_cmd: 1, text } }));
+  cmd('42["history/load",{"asset":"EURUSD_otc","index":1700000000,"time":1700000000,"offset":6000,"period":60}]');
+  cmd('42["orders/open",{"asset":"EURUSD_otc","amount":5,"action":"call","time":60}]');
+  cmd('42["history/load",{"asset":"EURUSD_otc","index":1,"time":1,"offset":6000,"period":60},"x"]');
+  cmd('42["history/load",{"asset":"A\\"],[\\"orders","index":1,"time":1,"offset":1,"period":60}]');
+  handlers.forEach((f) => f({ source: {}, data: { __qxr_cmd: 1, text: '42["history/load",{"asset":"AB","index":1,"time":1,"offset":1,"period":60}]' } }));
+  assert.strictEqual(sent.length, 1);
+  assert.ok(sent[0].startsWith('42["history/load"'));
+});
+
+test("prefill returns only candles newer than the last known; analyze() works", () => {
+  const b = new C.CandleBook();
+  const base = 1700000040;
+  const mk = (k, px) => ({ t: base + 60 * k, o: px, h: px + 0.1, l: px - 0.1, c: px + (k % 3 === 0 ? 0.05 : -0.04) });
+  const first = Array.from({ length: 120 }, (_, k) => mk(k, 100 + Math.sin(k / 5)));
+  assert.deepStrictEqual(b.prefill("A", first), []);           // প্রথমবার: "নতুন" নয়
+  const more = Array.from({ length: 125 }, (_, k) => mk(k, 100 + Math.sin(k / 5)));
+  const added = b.prefill("A", more);
+  assert.deepStrictEqual(added.map((x) => x.t), [120, 121, 122, 123, 124].map((k) => base + 60 * k));
+  assert.strictEqual(b.prefill("A", more).length, 0);
+  require(path.join(__dirname, "..", "extension", "model.js"));
+  const a = C.analyze(b.get("A"), globalThis.QXModel);
+  assert.ok(a && a.pUp > 0 && a.pUp < 1);
+  assert.ok(["খুব শক্ত", "শক্ত", "মাঝারি", "দুর্বল"].includes(a.level));
+  assert.strictEqual(C.analyze(b.get("A").slice(0, 30), globalThis.QXModel), null);
+});
+
+test("ForwardTester: two kinds on same symbol, separate expiry", () => {
+  const f = new C.ForwardTester({ expiry: 3 });
+  const S = 1700000040;
+  assert.ok(f.add("A", S, 1, 0.9, "next1", 1));
+  assert.ok(f.add("A", S, -1, 0.9, "rsibb", 3));
+  assert.strictEqual(f.add("A", S, 1, 0.9, "next1", 1), null);
+  const r1 = f.onClosed("A", { t: S + 60, o: 1.0, c: 1.1 });
+  assert.strictEqual(r1.length, 1); assert.strictEqual(r1[0].kind, "next1"); assert.strictEqual(r1[0].res, 1);
+  f.onClosed("A", { t: S + 120, o: 1.1, c: 1.0 });
+  const r3 = f.onClosed("A", { t: S + 180, o: 1.0, c: 0.9 });
+  assert.strictEqual(r3[0].kind, "rsibb"); assert.strictEqual(r3[0].res, 1);
+});
+
 // Python-এর সাথে মিল: stdin-এ {"close": [...]} দিলে signals প্রিন্ট করে (test_quotex.py ব্যবহার করে)
-if (process.argv[2] === "--forward") {
+if (process.argv[2] === "--features") {
+  const inp = JSON.parse(fs.readFileSync(0, "utf8"));
+  const F = C.computeFeatures(inp.candles);
+  require(path.join(__dirname, "..", "extension", "model.js"));
+  const M = globalThis.QXModel;
+  const p = inp.candles.map((_, i) => C.predictUp(M, F, i));
+  process.stdout.write(JSON.stringify({ F, p }));
+} else if (process.argv[2] === "--forward") {
   // content.js-এর একই ক্রম: ক্যান্ডেল বন্ধ → আগে ফল মেলাও → তারপর সিগন্যাল → ভার্চুয়াল ট্রেড
   const inp = JSON.parse(fs.readFileSync(0, "utf8"));
   const f = new C.ForwardTester({ expiry: inp.expiry });

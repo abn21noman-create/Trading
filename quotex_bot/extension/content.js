@@ -1,24 +1,35 @@
 /*
- * QX Recorder — content script (isolated world)
- * inject.js → ফ্রেম → core.js দিয়ে tick/candle/payout → সিগন্যাল + ভার্চুয়াল ফরওয়ার্ড-টেস্ট → প্যানেল
- * কোনো Buy/Sell বাটনে হাত দেয় না।
+ * QX Recorder v2 — content script (isolated world)
+ *
+ * inject.js → ফ্রেম → core.js: tick/candle/payout → প্রতিটা অ্যাসেটে পূর্ণ বিশ্লেষণ
+ *   (১০টা ক্যান্ডেল প্যাটার্ন + RSI/BB/EMA/Stoch/MACD + গবেষণা-মডেল) → "পরের ক্যান্ডেল" prediction
+ *   + ৩-মিনিটের rsi_bb_rev সিগন্যাল → ভার্চুয়াল ফরওয়ার্ড-টেস্ট → প্যানেল
+ *
+ * "সব মার্কেট স্ক্যান" (ঐচ্ছিক, ডিফল্ট বন্ধ): প্রতি মিনিটে খোলা অ্যাসেটগুলোর ক্যান্ডেল-ইতিহাস চায়
+ *   (শুধু history/load — inject.js-এর whitelist অন্য কিছু পাঠাতে দেয় না)।
+ * কোনো Buy/Sell বাটনে হাত দেয় না, কোনো অর্ডার পাঠায় না।
  */
 (function () {
   "use strict";
   const C = window.QXCore;
+  const MODEL = window.QXModel;
   if (!C || window.__qxrContent) return;
   window.__qxrContent = true;
 
-  const DEFAULTS = { minPayout: 90, manualPayout: 0, expiry: 3, beep: true, otcSignals: true, collapsed: false };
+  const DEFAULTS = {
+    minPayout: 90, manualPayout: 0, thresholdPct: 4, beep: true, otcSignals: true,
+    scanAll: false, scanMax: 25, scanMinPayout: 80, collapsed: false, onlySignals: false,
+  };
   let cfg = Object.assign({}, DEFAULTS);
   const book = new C.CandleBook(3000);
-  let fwd = new C.ForwardTester({ expiry: cfg.expiry });
+  let fwd = new C.ForwardTester({ expiry: 3 });
   const parseState = {};
-  const payouts = {};
-  const lastSig = {};
-  const lastPrice = {};
-  let frames = 0, tickCount = 0, clockOffset = 0, lastTickWall = 0;
-  const unknown = []; // ডিবাগ: চেনা যায়নি এমন ফ্রেমের নমুনা
+  const payouts = {}, openFlag = {}, lastPrice = {}, analysis = {}, lastSig = {};
+  let frames = 0, tickCount = 0, clockOffset = 0, lastTickWall = 0, lastScanMinute = 0, scanSent = 0, histFrames = 0;
+  const unknown = [];
+
+  const nowS = () => Date.now() / 1000 + clockOffset;
+  const isOtc = (s) => /_otc$/i.test(s);
 
   // ------------------------------------------------------------ storage
   const store = chrome.storage && chrome.storage.local;
@@ -26,16 +37,15 @@
     if (!store) return Promise.resolve();
     return store.get(["qxr_cfg", "qxr_candles", "qxr_done"]).then((s) => {
       if (s.qxr_cfg) cfg = Object.assign({}, DEFAULTS, s.qxr_cfg);
-      fwd = new C.ForwardTester({ expiry: cfg.expiry });
       if (s.qxr_candles) for (const sym of Object.keys(s.qxr_candles)) book.prefill(sym, s.qxr_candles[sym]);
-      if (Array.isArray(s.qxr_done)) fwd.done = s.qxr_done;
+      if (Array.isArray(s.qxr_done)) fwd.done = s.qxr_done.filter((t) => t.kind); // v1-এর পুরোনো ফল বাদ
     }).catch(() => {});
   }
   function save() {
     if (!store) return;
     const cs = {};
-    for (const sym of Object.keys(book.closed)) cs[sym] = book.closed[sym].slice(-3000);
-    store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-5000) }).catch(() => {});
+    for (const sym of Object.keys(book.closed)) cs[sym] = book.closed[sym].slice(-1500);
+    store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-8000) }).catch(() => {});
   }
 
   // ------------------------------------------------------------ frames
@@ -44,7 +54,8 @@
     frames++;
     const r = C.parseFrame(ev.data.text, parseState);
     Object.assign(payouts, r.payouts);
-    for (const h of r.history) prefillHistory(h);
+    if (r.open) Object.assign(openFlag, r.open);
+    for (const h of r.history) { histFrames++; prefillHistory(h); }
     for (const [sym, ts, px] of r.ticks) {
       tickCount++;
       lastPrice[sym] = px;
@@ -64,52 +75,66 @@
 
   function prefillHistory(h) {
     if (h.period && h.period !== 60) return;
-    if (h.candles.length) book.prefill(h.asset, h.candles);
-    else if (h.ticks.length) {
+    let candles = h.candles;
+    if (!candles.length && h.ticks.length) {
       const tmp = new C.CandleBook(5000);
       for (const [ts, px] of h.ticks) tmp.addTick(h.asset, ts, px);
-      book.prefill(h.asset, tmp.get(h.asset));
+      candles = tmp.get(h.asset);
     }
+    if (!candles.length) return;
+    if (lastPrice[h.asset] == null) lastPrice[h.asset] = candles[candles.length - 1].c;
+    const maxT = Math.floor(nowS() / 60) * 60 - 60; // শুধু বন্ধ ক্যান্ডেল
+    const added = book.prefill(h.asset, candles, maxT);
+    for (const c of added) onCandle(h.asset, c);
+    if (!added.length && !analysis[h.asset]) refreshAnalysis(h.asset); // প্রথমবার: শুধু বিশ্লেষণ দেখাও
   }
 
   setInterval(() => {
-    const now = Date.now() / 1000 + clockOffset;
-    for (const [sym, c] of book.closeStale(now)) onCandle(sym, c);
+    for (const [sym, c] of book.closeStale(nowS())) onCandle(sym, c);
+    scanTick();
     render();
   }, 1000);
   setInterval(save, 30000);
 
-  // ------------------------------------------------------------ signal
+  // ------------------------------------------------------------ analysis + signals
   function payoutFor(sym) {
     if (cfg.manualPayout > 0) return cfg.manualPayout / 100;
     return payouts[sym] != null ? payouts[sym] : null;
   }
 
-  function onCandle(sym, candle) {
-    for (const t of fwd.onClosed(sym, candle, book)) {
-      if (t.res !== null) lastSig[sym] = Object.assign({}, lastSig[sym] || {}, { result: t.res });
-    }
-    const cs = contiguousTail(book.get(sym));
-    if (cs.length < 40) return;
-    const closes = cs.slice(-200).map((c) => c.c);
-    const s = C.rsiBbRev(closes);
-    const dir = s[s.length - 1];
-    if (!dir) return;
-    const otc = /_otc$/i.test(sym);
-    if (otc && !cfg.otcSignals) return;
-    const p = payoutFor(sym);
-    if (p == null || p * 100 < cfg.minPayout) return;
-    const t = fwd.add(sym, candle.t, dir, p);
-    if (!t) return;
-    lastSig[sym] = { dir, at: Date.now(), S: candle.t, payout: p, result: undefined };
-    if (cfg.beep) beep(dir > 0 ? 880 : 440);
-  }
-
-  /** শেষের দিকের গ্যাপহীন অংশ (ব্রাউজার বন্ধ থাকলে/উইকেন্ডে ফাঁক থাকে — ফাঁক জুড়ে RSI/BB হিসাব ভুল হবে) */
   function contiguousTail(cs) {
     let i = cs.length - 1;
     while (i > 0 && cs[i].t - cs[i - 1].t === 60) i--;
     return cs.slice(i);
+  }
+
+  function refreshAnalysis(sym) {
+    const cs = contiguousTail(book.get(sym));
+    analysis[sym] = C.analyze(cs, MODEL, { threshold: cfg.thresholdPct / 100 });
+    return analysis[sym];
+  }
+
+  function onCandle(sym, candle) {
+    for (const t of fwd.onClosed(sym, candle)) {
+      const key = sym + "|" + t.kind;
+      if (t.res !== null && lastSig[key] && lastSig[key].S === t.S) lastSig[key].result = t.res;
+    }
+    if (candle.t < nowS() - 150) return; // পুরোনো ব্যাকফিল ক্যান্ডেলে সিগন্যাল নয়
+    const a = refreshAnalysis(sym);
+    if (!a || a.t !== candle.t) return;
+    if (isOtc(sym) && !cfg.otcSignals) return;
+    const p = payoutFor(sym);
+    if (p == null || p * 100 < cfg.minPayout) return;
+    let fired = false;
+    if (a.strong && fwd.add(sym, candle.t, a.dir, p, "next1", 1)) {
+      lastSig[sym + "|next1"] = { dir: a.dir, S: candle.t, payout: p, prob: a.dir > 0 ? a.pUp : 1 - a.pUp };
+      fired = true;
+    }
+    if (a.rsibb && fwd.add(sym, candle.t, a.rsibb, p, "rsibb", 3)) {
+      lastSig[sym + "|rsibb"] = { dir: a.rsibb, S: candle.t, payout: p };
+      fired = true;
+    }
+    if (fired && cfg.beep) beep(a.dir > 0 ? 880 : 440);
   }
 
   function beep(freq) {
@@ -121,10 +146,36 @@
     } catch (e) { /* ignore */ }
   }
 
+  // ------------------------------------------------------------ all-markets scanner (opt-in)
+  let scanQueue = [];
+  function scanTick() {
+    if (!cfg.scanAll) { scanQueue = []; return; }
+    const n = nowS();
+    const minute = Math.floor(n / 60);
+    if (n - minute * 60 >= 2 && minute !== lastScanMinute) {
+      lastScanMinute = minute;
+      const syms = Object.keys(payouts)
+        .filter((s) => openFlag[s] !== false && payouts[s] * 100 >= cfg.scanMinPayout)
+        .sort((a, b) => payouts[b] - payouts[a])
+        .slice(0, Math.max(1, Math.min(60, cfg.scanMax)));
+      scanQueue = syms.slice();
+    }
+    // প্রতি সেকেন্ডে ৩টা অনুরোধ (ধীরে, যাতে ওয়েবসাইটে চাপ না পড়ে)
+    for (let k = 0; k < 3 && scanQueue.length; k++) {
+      const sym = scanQueue.shift();
+      const have = contiguousTail(book.get(sym)).length;
+      const t = Math.floor(n);
+      // offset = সেকেন্ড (pyquotex: period*200)। প্রথমবার ৩০০ ক্যান্ডেল, পরে শুধু শেষ ১০টা
+      const payload = { asset: sym, index: t * 100 + (scanSent % 100), time: t, offset: have >= 250 ? 600 : 18000, period: 60 };
+      window.postMessage({ __qxr_cmd: 1, text: '42["history/load",' + JSON.stringify(payload) + "]" }, window.location.origin);
+      scanSent++;
+    }
+  }
+
   // ------------------------------------------------------------ UI
   const box = document.createElement("div");
   box.id = "qxr-panel";
-  box.innerHTML = '<div id="qxr-head">📊 QX Recorder <span id="qxr-tog">–</span></div>' +
+  box.innerHTML = '<div id="qxr-head">📊 QX Recorder v2 <span id="qxr-tog">–</span></div>' +
     '<div id="qxr-body"><div id="qxr-live"></div><div id="qxr-ctl"></div></div>';
   function mount() {
     if (!document.body) return setTimeout(mount, 300);
@@ -150,10 +201,27 @@
   }
 
   const pct = (x) => (isFinite(x) ? (x * 100).toFixed(1) + "%" : "–");
+  const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const arrow = (d) => (d > 0 ? '<span class="up">▲ CALL</span>' : '<span class="dn">▼ PUT</span>');
+  const vote = (v) => (v > 0 ? '<span class="up">↑</span>' : v < 0 ? '<span class="dn">↓</span>' : "·");
+
   function statLine(label, st) {
     return `<div class="qxr-stat"><b>${label}</b>: ${st.n} ট্রেড, জয় ${pct(st.wr)} (BE ${pct(st.be)})` +
-      (st.n ? `, 95%: ${pct(st.lo)}–${pct(st.hi)}, ভার্চুয়াল ${st.pnl >= 0 ? "+" : ""}${st.pnl.toFixed(2)}$/১$` : "") +
+      (st.n ? `, 95%: ${pct(st.lo)}–${pct(st.hi)}, ${st.pnl >= 0 ? "+" : ""}${st.pnl.toFixed(1)}$/১$` : "") +
       ` — <i>${st.verdict}</i></div>`;
+  }
+
+  function sigCell(key, expiry, n) {
+    const ls = lastSig[key];
+    if (!ls) return "";
+    const entryAt = ls.S + 60, expAt = ls.S + 60 * (expiry + 1);
+    if (ls.result === undefined && n < expAt + 10) {
+      return `${arrow(ls.dir)}` + (n < entryAt + 8 ? " <b class='now'>এখন!</b>" : ` <small>${Math.max(0, Math.round(expAt - n))}s</small>`);
+    }
+    if (ls.result !== undefined && n < expAt + 120) {
+      return `${arrow(ls.dir)} ${ls.result === 1 ? "✅" : ls.result === -1 ? "❌" : "＝"}`;
+    }
+    return "";
   }
 
   let lastRender = 0;
@@ -165,75 +233,102 @@
     if (cfg.collapsed) return;
     if (!force && Date.now() - lastRender < 900) return;
     lastRender = Date.now();
-    const nowS = Date.now() / 1000 + clockOffset;
-    const syms = Object.keys(lastPrice).sort();
+    const n = nowS();
     const live = Date.now() - lastTickWall < 10000;
-    let html = `<div class="qxr-status ${live ? "ok" : "bad"}">${live ? "● লাইভ ডাটা আসছে" : "○ ডাটা নেই — চার্ট খোলা আছে? পেজ রিফ্রেশ করো"}` +
-      ` | ফ্রেম ${frames} | tick ${tickCount}</div>`;
-    html += '<table class="qxr-tab"><tr><th>অ্যাসেট</th><th>দাম</th><th>payout</th><th>ক্যান্ডেল</th><th>সিগন্যাল</th></tr>';
+    const secLeft = 60 - Math.floor(n % 60);
+    let html = `<div class="qxr-status ${live ? "ok" : "bad"}">${live ? "● লাইভ" : "○ ডাটা নেই — চার্ট খোলা? রিফ্রেশ দাও"}` +
+      ` | ফ্রেম ${frames} | tick ${tickCount}` + (cfg.scanAll ? ` | স্ক্যান অনুরোধ ${scanSent}, ইতিহাস ${histFrames}` : "") +
+      ` | পরের ক্যান্ডেল ${secLeft}s</div>`;
+
+    // সক্রিয় "পরের ক্যান্ডেল" সিগন্যাল ব্যানার
+    const act = Object.keys(lastSig).filter((k) => k.endsWith("|next1")).map((k) => [k.split("|")[0], lastSig[k]])
+      .filter(([, s]) => s.result === undefined && n < s.S + 60 + 8).sort((a, b) => b[1].prob - a[1].prob);
+    if (act.length) {
+      html += act.slice(0, 3).map(([sym, s]) => `<div class="qxr-banner ${s.dir > 0 ? "bup" : "bdn"}">🔔 ${esc(sym)} ${arrow(s.dir)}` +
+        ` — পরের ক্যান্ডেল (১ মিনিট), মডেল-সম্ভাবনা ${pct(s.prob)}, payout ${Math.round(s.payout * 100)}%</div>`).join("");
+    }
+
+    const syms = Array.from(new Set(Object.keys(lastPrice).concat(Object.keys(analysis)))).filter((s) => analysis[s] || lastPrice[s] != null);
+    syms.sort((a, b) => ((analysis[b] && analysis[b].conf) || -1) - ((analysis[a] && analysis[a].conf) || -1));
+    html += '<table class="qxr-tab"><tr><th>অ্যাসেট</th><th>payout</th><th>পরের ক্যান্ডেল</th><th>প্যাটার্ন</th>' +
+      '<th title="RSI · Bollinger · EMA ট্রেন্ড · Stochastic · MACD">R B E S M</th><th>১মি</th><th>৩মি</th></tr>';
+    let shown = 0;
     for (const sym of syms) {
+      const a = analysis[sym];
       const p = payoutFor(sym);
-      const n = contiguousTail(book.get(sym)).length;
-      const ls = lastSig[sym];
-      let sig = n < 40 ? `গরম হচ্ছে (${n}/40)` : "অপেক্ষা";
-      if (ls) {
-        const entryAt = ls.S + 60, expAt = ls.S + 60 * (cfg.expiry + 1);
-        const arrow = ls.dir > 0 ? '<span class="up">▲ CALL</span>' : '<span class="dn">▼ PUT</span>';
-        if (ls.result === undefined && nowS < expAt + 10) {
-          sig = `${arrow} ${cfg.expiry}মি` + (nowS < entryAt + 5 ? " <b>এখন</b>" : ` (বাকি ${Math.max(0, Math.round(expAt - nowS))}s)`);
-        } else if (ls.result !== undefined) {
-          sig = `${arrow} → ${ls.result === 1 ? "✅" : ls.result === -1 ? "❌" : "＝"}`;
-        }
+      const s1 = sigCell(sym + "|next1", 1, n), s3 = sigCell(sym + "|rsibb", 3, n);
+      if (cfg.onlySignals && !s1 && !s3 && !(a && a.strong)) continue;
+      if (++shown > 40) break;
+      const otc = isOtc(sym) ? ' <span class="otc">OTC</span>' : "";
+      let pred = `<small>গরম হচ্ছে (${contiguousTail(book.get(sym)).length}/60)</small>`, pats = "", votes = "";
+      if (a) {
+        const prob = a.dir > 0 ? a.pUp : 1 - a.pUp;
+        pred = `${a.dir > 0 ? '<span class="up">▲</span>' : '<span class="dn">▼</span>'} ${pct(prob)} <small class="lv${a.strong ? " strong" : ""}">${a.level}</small>`;
+        pats = a.patterns.map((x) => `<span class="${x.dir > 0 ? "up" : "dn"}">${esc(x.name)}</span>`).join(", ") || "<small>—</small>";
+        votes = ["RSI", "BB", "EMA", "Stoch", "MACD"].map((k) => vote(a.votes[k])).join(" ");
       }
-      const otc = /_otc$/i.test(sym) ? ' <span class="otc">OTC</span>' : "";
-      html += `<tr><td>${esc(sym)}${otc}</td><td>${lastPrice[sym]}</td><td>${p == null ? "?" : Math.round(p * 100) + "%"}</td>` +
-        `<td>${n}</td><td>${sig}</td></tr>`;
+      html += `<tr><td>${esc(sym)}${otc}</td><td>${p == null ? "?" : Math.round(p * 100) + "%"}</td><td>${pred}</td>` +
+        `<td class="pats">${pats}</td><td>${votes}</td><td>${s1}</td><td>${s3}</td></tr>`;
     }
     html += "</table>";
-    html += statLine("আসল মার্কেট", fwd.stats((t) => !t.otc));
-    html += statLine("OTC (যাচাইহীন)", fwd.stats((t) => t.otc));
+    html += statLine("পরের ক্যান্ডেল · আসল মার্কেট", fwd.stats((t) => t.kind === "next1" && !t.otc));
+    html += statLine("পরের ক্যান্ডেল · OTC (যাচাইহীন)", fwd.stats((t) => t.kind === "next1" && t.otc));
+    html += statLine("৩মি RSI+BB · আসল", fwd.stats((t) => t.kind === "rsibb" && !t.otc));
+    html += statLine("৩মি RSI+BB · OTC", fwd.stats((t) => t.kind === "rsibb" && t.otc));
     box.querySelector("#qxr-live").innerHTML = html;
-  }
-
-  function esc(s) {
-    return String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
   }
 
   function renderCtl() {
     box.querySelector("#qxr-ctl").innerHTML = `<div class="qxr-cfg">
         ন্যূনতম payout <input id="qxr-min" type="number" value="${cfg.minPayout}">%
         ম্যানুয়াল payout <input id="qxr-man" type="number" value="${cfg.manualPayout}" title="0 = ওয়েবসাইট থেকে পড়া">%
-        এক্সপায়ারি <input id="qxr-exp" type="number" value="${cfg.expiry}">মি
+        আত্মবিশ্বাস ≥ <input id="qxr-th" type="number" value="${cfg.thresholdPct}" title="|p−50%|; গবেষণা: 4 → ~54.5% নির্ভুল, ১–২% ক্যান্ডেলে">%<br>
+        <label><input id="qxr-scan" type="checkbox" ${cfg.scanAll ? "checked" : ""}>সব মার্কেট স্ক্যান</label>
+        সর্বোচ্চ <input id="qxr-smax" type="number" value="${cfg.scanMax}">টা, payout ≥ <input id="qxr-smin" type="number" value="${cfg.scanMinPayout}">%<br>
         <label><input id="qxr-beep" type="checkbox" ${cfg.beep ? "checked" : ""}>শব্দ</label>
         <label><input id="qxr-otc" type="checkbox" ${cfg.otcSignals ? "checked" : ""}>OTC সিগন্যাল</label>
+        <label><input id="qxr-only" type="checkbox" ${cfg.onlySignals ? "checked" : ""}>শুধু সিগন্যাল-ওয়ালা সারি</label>
       </div>
       <div class="qxr-btns"><button id="qxr-csv">ক্যান্ডেল CSV</button><button id="qxr-sig">সিগন্যাল CSV</button>
       <button id="qxr-dbg">ডিবাগ</button><button id="qxr-reset">রিসেট</button></div>
-      <div class="qxr-warn">⚠️ শুধু শিক্ষা/ডেমো। এই টুল কোনো ট্রেড করে না। OTC দাম Quotex নিজে বানায় — কমপক্ষে ৩০০+ সিগন্যালের ফল না দেখে বিশ্বাস কোরো না।</div>`;
+      <div class="qxr-warn">⚠️ শিক্ষা/ডেমো টুল — কোনো ট্রেড করে না। "পরের ক্যান্ডেল" গবেষণায় ~৫৪.৫% (আসল মার্কেট), payout ৮৬%-এ break-even ৫৩.৮%।
+      OTC-তে যাচাই হয়নি — নিচের পরিসংখ্যান ৩০০+ ট্রেড না হওয়া পর্যন্ত বিশ্বাস কোরো না।</div>`;
     wire();
   }
 
   function wire() {
-    const num = (id, key) => {
+    const num = (id, key, lo, hi) => {
       const el = box.querySelector(id);
-      if (el) el.onchange = () => { cfg[key] = Math.max(0, Number(el.value) || 0); if (key === "expiry") { cfg.expiry = Math.min(15, Math.max(1, cfg.expiry)); fwd.expiry = cfg.expiry; } save(); render(true); };
+      if (el) el.onchange = () => { cfg[key] = Math.min(hi, Math.max(lo, Number(el.value) || 0)); el.value = cfg[key]; save(); render(true); };
     };
-    num("#qxr-min", "minPayout"); num("#qxr-man", "manualPayout"); num("#qxr-exp", "expiry");
-    const chk = (id, key) => { const el = box.querySelector(id); if (el) el.onchange = () => { cfg[key] = el.checked; save(); }; };
-    chk("#qxr-beep", "beep"); chk("#qxr-otc", "otcSignals");
+    num("#qxr-min", "minPayout", 0, 100); num("#qxr-man", "manualPayout", 0, 100); num("#qxr-th", "thresholdPct", 0, 25);
+    num("#qxr-smax", "scanMax", 1, 60); num("#qxr-smin", "scanMinPayout", 0, 100);
+    const chk = (id, key, confirmMsg) => {
+      const el = box.querySelector(id);
+      if (el) el.onchange = () => {
+        if (el.checked && confirmMsg && !confirm(confirmMsg)) { el.checked = false; return; }
+        cfg[key] = el.checked; save(); render(true);
+      };
+    };
+    chk("#qxr-beep", "beep"); chk("#qxr-otc", "otcSignals"); chk("#qxr-only", "onlySignals");
+    chk("#qxr-scan", "scanAll", "সব মার্কেট স্ক্যান: প্রতি মিনিটে খোলা অ্যাসেটগুলোর ক্যান্ডেল-ইতিহাস ওয়েবসাইটের কাছে চাওয়া হবে " +
+      "(চার্টে অ্যাসেট বদলালে ওয়েবসাইট নিজেও এটাই চায়)। কোনো ট্রেড/অর্ডার পাঠানো হয় না। তবু Quotex এটাকে অস্বাভাবিক " +
+      "কার্যকলাপ ভাবতে পারে — শুধু ডেমো অ্যাকাউন্টে চালাও। চালু করবে?");
     box.querySelector("#qxr-csv").onclick = () => download("qx_candles.csv", C.toCSV(book));
     box.querySelector("#qxr-sig").onclick = () => {
-      const rows = ["signal_candle_utc,symbol,direction,payout,entry,result"].concat(fwd.done.map((t) =>
-        [new Date(t.S * 1000).toISOString().slice(0, 19).replace("T", " "), t.sym, t.dir > 0 ? "CALL" : "PUT",
+      const rows = ["signal_candle_utc,symbol,kind,expiry_min,direction,payout,entry,result"].concat(fwd.done.map((t) =>
+        [new Date(t.S * 1000).toISOString().slice(0, 19).replace("T", " "), t.sym, t.kind, t.expiry, t.dir > 0 ? "CALL" : "PUT",
           t.payout, t.entry, t.res === 1 ? "WIN" : t.res === -1 ? "LOSS" : "DRAW"].join(",")));
       download("qx_signals.csv", rows.join("\n") + "\n");
     };
     box.querySelector("#qxr-dbg").onclick = () => download("qx_debug.json", JSON.stringify(
-      { frames, tickCount, payouts, symbols: Object.keys(lastPrice), unknownSamples: unknown }, null, 1));
+      { version: 2, frames, tickCount, histFrames, scanSent, payouts, open: openFlag, symbols: Object.keys(lastPrice),
+        candles: Object.fromEntries(Object.keys(book.closed).map((k) => [k, book.closed[k].length])), unknownSamples: unknown }, null, 1));
     box.querySelector("#qxr-reset").onclick = () => {
       if (!confirm("সব জমানো ক্যান্ডেল আর ফলাফল মুছবে?")) return;
-      book.closed = {}; fwd = new C.ForwardTester({ expiry: cfg.expiry });
+      book.closed = {}; fwd = new C.ForwardTester({ expiry: 3 });
       for (const k of Object.keys(lastSig)) delete lastSig[k];
+      for (const k of Object.keys(analysis)) delete analysis[k];
       save(); renderCtl(); render(true);
     };
   }

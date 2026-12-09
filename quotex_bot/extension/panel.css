@@ -1,4 +1,4 @@
-#qxr-panel{position:fixed;top:70px;right:12px;z-index:2147483647;width:390px;max-height:80vh;overflow:auto;
+#qxr-panel{position:fixed;top:70px;right:12px;z-index:2147483647;width:560px;max-height:85vh;overflow:auto;
   background:rgba(18,22,33,.96);color:#e6e9ef;font:12px/1.45 system-ui,"Noto Sans Bengali",sans-serif;
   border:1px solid #2f3a52;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.5)}
 #qxr-head{cursor:move;padding:7px 10px;background:#24304a;border-radius:10px 10px 0 0;font-weight:600;user-select:none}
@@ -13,3 +13,10 @@
 .qxr-cfg{margin-top:6px}.qxr-cfg input[type=number]{width:44px;background:#0f1420;color:#fff;border:1px solid #39445e;border-radius:4px}
 .qxr-btns{margin-top:6px}.qxr-btns button{background:#2d3b5c;color:#fff;border:0;border-radius:5px;padding:3px 7px;margin:2px;cursor:pointer}
 .qxr-warn{margin-top:6px;color:#ffcf66;font-size:11px}
+#qxr-panel .up{color:#39d98a;font-weight:700}#qxr-panel .dn{color:#ff6b6b;font-weight:700}
+.qxr-banner{margin:4px 0;padding:5px 7px;border-radius:6px;font-weight:600}
+.qxr-banner.bup{background:rgba(57,217,138,.15);border:1px solid #39d98a}
+.qxr-banner.bdn{background:rgba(255,107,107,.15);border:1px solid #ff6b6b}
+.qxr-tab td.pats{white-space:normal;max-width:170px;font-size:11px}
+.qxr-tab .lv{color:#98a2b8}.qxr-tab .lv.strong{color:#ffd666;font-weight:700}
+.qxr-tab .now{color:#ffd666}

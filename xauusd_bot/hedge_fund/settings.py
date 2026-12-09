@@ -280,7 +280,9 @@ class BotConfig:
     কারণ ও প্রমাণ: docs/RESEARCH_AND_FIX_বাংলা.md
     """
     symbols: tuple = field(default_factory=lambda: _env_list("BOT_SYMBOLS", "XAUUSDm"))
-    timeframe: str = field(default_factory=lambda: _env("BOT_TIMEFRAME", "M15"))
+    # H1: research round 3-এ gold-এর trend নিয়ম H1-এ ১০ বছর টেকে, M15-এ নয়
+    # (M15-এ ATR ছোট => stop অর্ধেক => খরচ/R দ্বিগুণ ও noise-এ stop-out)
+    timeframe: str = field(default_factory=lambda: _env("BOT_TIMEFRAME", "H1"))
     history_bars: int = 1500             # signal-এর জন্য কত বন্ধ bar টানবে
     risk_frac: float = field(default_factory=lambda: _env_float("BOT_RISK_PCT", 0.5) / 100)
     max_risk_usd: float = field(default_factory=lambda: _env_float("BOT_MAX_RISK_USD", 50.0))

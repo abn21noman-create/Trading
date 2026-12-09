@@ -121,6 +121,7 @@ class FakeMT5(types.ModuleType):
     TRADE_RETCODE_DONE, TRADE_RETCODE_PLACED, TRADE_RETCODE_INVALID_FILL = 10009, 10008, 10030
     ACCOUNT_TRADE_MODE_DEMO, ACCOUNT_TRADE_MODE_REAL = 0, 2
     TIMEFRAME_M15 = 15
+    TIMEFRAME_H1 = 16385
 
     def __init__(self, demo=True, filling_ok=(1,)):
         super().__init__("MetaTrader5")
@@ -259,6 +260,7 @@ class TestBotReplay(unittest.TestCase):
         botmod.B.state_file = os.path.join(tempfile.mkdtemp(), "st.json")
         botmod.B.news_fail_closed = False
         botmod.B.max_risk_usd = 1e9
+        botmod.B.timeframe = "M15"                 # এই replay M15 bar-এ
         fake.account_info = lambda: NS(login=1, balance=1e6, equity=1e6, currency="USD",
                                        trade_mode=0)
         fake.symbol_info_tick = lambda s: NS(bid=float(fake.bars[s]["close"].iloc[-1]),
@@ -412,6 +414,40 @@ class TestLearning(unittest.TestCase):
         tr = pd.read_csv(os.path.join(d, "t.csv"))
         self.assertGreater(tr["r_net"].mean(), 0)          # শক্ত uptrend => লাভ
         self.assertTrue((tr["r_cost"] > 0).all())          # খরচ সবসময় বাদ
+
+
+class TestResearchRound3(unittest.TestCase):
+    def test_grid(self):
+        from strategy.trend import PARAM_GRID, DEFAULT_PARAMS
+        labels = [p.label() for p in PARAM_GRID]
+        self.assertEqual(len(labels), len(set(labels)))           # learning-এ label অনন্য
+        self.assertEqual(len(PARAM_GRID), 16)
+        self.assertEqual(labels[:2], ["donchian-L12h-S2", "donchian-L12h-S3"])   # পুরোনো ক্রম
+        self.assertIn(DEFAULT_PARAMS, PARAM_GRID)
+
+    def test_resample_closed(self):
+        from strategy.trend import resample_closed
+        df = make_df(4 * 10 + 2, seed=1)
+        df["time"] = pd.date_range("2026-01-05 00:00", periods=len(df), freq="15min", tz="UTC")
+        h1 = resample_closed(df, "H1")
+        self.assertEqual(len(h1), 10)                 # শেষ অসম্পূর্ণ ঘণ্টা বাদ
+        self.assertAlmostEqual(h1["high"].iloc[0], df["high"].iloc[:4].max())
+        self.assertAlmostEqual(h1["close"].iloc[-1], df["close"].iloc[39])
+        self.assertIs(resample_closed(h1, "H1"), h1)  # ইতিমধ্যে H1 => অপরিবর্তিত
+
+    def test_lab_sim_worst_case(self):
+        from research.strategy_lab import Signals, simulate
+        n = 6
+        t = pd.date_range("2026-01-05", periods=n, freq="1h", tz="UTC")
+        df = pd.DataFrame({"time": t, "open": [100.0] * n, "high": [100.5] * n,
+                           "low": [99.5] * n, "close": [100.0] * n})
+        df.loc[2, ["high", "low"]] = [103.0, 98.0]   # একই bar-এ stop ও target দুটোই
+        ent = np.array([1, 0, 0, 0, 0, 0]); z = np.zeros(n, bool)
+        sig = Signals(ent, np.full(n, 1.0), z, z, np.ones(n), target_r=2.0)
+        tr = simulate(df, sig, cost=0.1)
+        self.assertEqual(len(tr), 1)
+        self.assertAlmostEqual(tr["r_gross"].iloc[0], -1.0)      # আগে stop ধরা হয়
+        self.assertAlmostEqual(tr["r_net"].iloc[0], -1.1)        # খরচ বাদ
 
 
 class TestTelegramSecurity(unittest.TestCase):

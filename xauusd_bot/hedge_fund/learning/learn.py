@@ -277,7 +277,9 @@ def _backfill_history():
     for s in SYMBOLS:
         p = os.path.join(ROOT, "data", f"{s}_real.csv")
         if os.path.exists(p):
-            n = backfill(s, load_any_csv(p), sl)
+            from settings import CONFIG
+            from strategy.trend import resample_closed
+            n = backfill(s, resample_closed(load_any_csv(p), CONFIG.bot.timeframe), sl)
             print(f"  {s}: {n} shadow trade")
     try:
         os.remove(os.path.join(HERE, "_bf_state.json"))

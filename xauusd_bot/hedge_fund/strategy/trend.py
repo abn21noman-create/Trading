@@ -7,6 +7,9 @@ Strategy v2 — সহজ, গবেষণা-ভিত্তিক Trend/Moment
     Sharpe ছোট (~0.4), তাই "সহজ নিয়ম + কম parameter + কঠোর risk" — এটাই লক্ষ্য।
   - পুরোনো ৭-স্তরের ML/RL ensemble walk-forward-এ লস করেছে (−2%, PF 0.96) এবং
     ৭২টা config চেষ্টা করে overfit হয়েছিল। কম parameter = কম overfit।
+  - Research round 3 (research/strategy_lab.py): ১০টা পরিবার × ১২টা market × ১০ বছর।
+    mean reversion, session breakout, intraday momentum ইত্যাদি সব খরচের পরে লস;
+    শুধু Gold-এ ধীর trend (৪–৮ দিনের breakout, H1) তিনটা আলাদা সময়েই লাভে।
 
 দুটো family (দুটোই মাত্র ২-৩টা parameter):
   1. "donchian": N-bar breakout + EMA trend filter, exit = opposite N/2 channel
@@ -41,17 +44,25 @@ class StrategyParams:
         return asdict(self)
 
 
-# ── গবেষণা অনুযায়ী আগেই ঠিক করা ছোট grid (মোট trial = 12; সব report-এ গণনা হয়) ──
+# ── গবেষণা অনুযায়ী আগেই ঠিক করা grid (সব report/learning-এ সবগুলো গণনা হয়) ──
+# প্রথম ১২টা (v2) অপরিবর্তিত; research round 3-এ ধীর donchian (96h, 192h) যোগ => 16।
 PARAM_GRID: tuple[StrategyParams, ...] = tuple(
     StrategyParams(kind=k, lookback_h=lb, stop_atr=s)
     for k in ("donchian", "ema")
     for lb in (12, 24, 48)
     for s in (2.0, 3.0)
+) + tuple(
+    StrategyParams(kind="donchian", lookback_h=lb, stop_atr=s)
+    for lb in (96, 192)
+    for s in (2.0, 3.0)
 )
 
-# Live-এর ডিফল্ট: grid-এর "মাঝামাঝি" config — backtest-এ সেরাটা বেছে নয়
-# (সেরাটা বাছাই করলেই overfit)। validated config থাকলে strategy_config.json থেকে আসে।
-DEFAULT_PARAMS = StrategyParams(kind="donchian", lookback_h=24, stop_atr=3.0)
+# Live-এর ডিফল্ট (research round 3, docs/RESEARCH_LOG_বাংলা.md):
+# Gold H1, ২০১২–২০২২ (১০ বছর) — শেখার অংশে (২০১২–১৮) pre-registered gold donchian-এর
+# মধ্যে সেরা ছিল L192h-S3; তারপর না-দেখা ২০১৯–২২ (+0.35R/trade) ও ২০২৫–২৬ data-তেও
+# (+0.22R) লাভ, long ও short দুদিকেই, দ্বিগুণ খরচেও টেকে। মোট 478 trade, t ≈ 2.8।
+# ⚠️ শুধু H1 bar-এ (ATR H1-এ মাপা হয়) — M15-এ একই নিয়ম অনেক দুর্বল (stop অর্ধেক হয়ে যায়)।
+DEFAULT_PARAMS = StrategyParams(kind="donchian", lookback_h=192, stop_atr=3.0)
 
 
 def bar_minutes(df: pd.DataFrame) -> float:
@@ -139,3 +150,33 @@ def latest_decision(df_closed: pd.DataFrame, p: StrategyParams,
         "bar_time": str(df_closed["time"].iloc[-1]) if "time" in df_closed else "",
         "close": float(df_closed["close"].iloc[-1]),
     }
+
+
+_TF_MIN = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
+
+
+def resample_closed(df, timeframe: str):
+    """
+    ছোট bar (যেমন cache-এর M15) থেকে strategy-র timeframe (যেমন H1) বানায়।
+    শেষ bucket অসম্পূর্ণ হলে (forming bar) বাদ দেয় — look-ahead নেই।
+    """
+    import pandas as pd
+    target = _TF_MIN.get(str(timeframe).upper())
+    if df is None or len(df) < 3 or not target:
+        return df
+    src = bar_minutes(df)
+    if src >= target - 1e-9:
+        return df
+    d = df.copy()
+    d["time"] = pd.to_datetime(d["time"], utc=True)
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last"}
+    if "volume" in d:
+        agg["volume"] = "sum"
+    g = d.set_index("time").resample(f"{target}min")
+    out = g.agg(agg)
+    out["_n"] = g["close"].count()
+    out = out.dropna(subset=["open", "close"])
+    need = max(1, int(round(target / src)))
+    if len(out) and out["_n"].iloc[-1] < need:
+        out = out.iloc[:-1]
+    return out.drop(columns="_n").reset_index()

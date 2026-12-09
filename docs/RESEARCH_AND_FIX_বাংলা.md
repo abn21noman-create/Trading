@@ -59,9 +59,9 @@
   - শেষ বন্ধ bar-এর close আগের ২৪ ঘণ্টার high ভাঙলে **BUY**, তবে শর্ত হলো দাম ৪ দিনের EMA-র ওপরে থাকতে হবে। low ভাঙলে আর EMA-র নিচে থাকলে **SELL**।
   - Exit হয় দুইভাবে: (ক) উল্টো দিকের ১২ ঘণ্টার channel ভাঙলে, অথবা (খ) **৩×ATR trailing stop** ছুঁলে। trailing stop শুধু লাভের দিকে টাইট হয়, কখনো ঢিলা হয় না।
 - **ema** (বিকল্প): fast/slow EMA crossover, একই trailing stop দিয়ে।
-- Parameter ঘণ্টায় দেওয়া, তাই M15 বা H1 যেকোনো timeframe-এ একই অর্থ থাকে।
-- Grid আগে থেকেই ঠিক করা, মোট **১২টা trial**। report-এ সবগুলো গোনা হয়েছে।
-- **DEFAULT (donchian, 24h, 3×ATR) ডেটা দেখার আগেই বাছা হয়েছে।** backtest-এ সেরাটা বেছে নেওয়া হয়নি, কারণ সেরাটা বাছলেই overfit হয়।
+- Parameter ঘণ্টায় দেওয়া। ⚠️ **সংশোধন (Round 3):** lookback-এর অর্থ timeframe-নিরপেক্ষ, কিন্তু ATR-এর নয়। M15 bar-এর range H1-এর প্রায় অর্ধেক, তাই M15-এ "3×ATR" stop আসলে প্রায় অর্ধেক চওড়া হয়। এখন ডিফল্ট timeframe **H1**।
+- Grid আগে থেকেই ঠিক করা, প্রথমে **১২টা trial**। Round 3-এ ধীর donchian (96h, 192h) যোগ করে **১৬টা**। report-এ সবগুলো গোনা হয়।
+- প্রথম DEFAULT (donchian, 24h, 3×ATR) ডেটা দেখার আগেই বাছা হয়েছিল। **Round 3-এ বদলে donchian 192h, 3×ATR, H1** করা হয়েছে। এটা ১০ বছরের gold data-য় শেখার অংশে বাছা, তারপর দুটো না-দেখা সময়ে যাচাই করা (`docs/RESEARCH_LOG_বাংলা.md`)।
 - TP নেই, break-even নেই, partial close নেই। backtest-এ যা মাপা হয়েছে, live-এও ঠিক তাই চলে।
 
 ---
@@ -152,7 +152,7 @@ python start.py                           # doctor + watchdog + bot
 
 ## ৬. 👻 Shadow Learning — "বেশি বেশি trade করে নিজে শেখা" (নিরাপদ রূপ)
 
-**ধারণা:** bot প্রতিটা নতুন বন্ধ candle-এ **১০টা symbol × ১২টা strategy variant = ১২০টা "ছায়া" account** একসাথে চালায়। এগুলো **virtual**, কোনো order যায় না।
+**ধারণা:** bot প্রতিটা নতুন বন্ধ candle-এ **১০টা symbol × ১৬টা strategy variant = ১৬০টা "ছায়া" account** একসাথে চালায় (Round 3-এর আগে ১২টা variant ছিল)। এগুলো **virtual**, কোনো order যায় না।
 - ফলে দিনে অনেক trade-এর data জমে, অথচ account-এর ঝুঁকি শূন্য।
 - ফল মাপা হয় R-এ (1R = entry-র সময় SL পর্যন্ত দূরত্ব)। তাই $5,000-এর min-lot সমস্যা শেখায় বাধা দেয় না।
 - প্রতিটা trade থেকে spread ও slippage-এর খরচ বাদ দেওয়া হয়।
@@ -163,7 +163,7 @@ python start.py                           # doctor + watchdog + bot
 |---|---|
 | ≥ ৫০টা forward trade এবং ≥ ৩০ দিন | অল্প data মানেই noise |
 | খরচ বাদে গড় R > 0, PF ≥ 1.1 | খরচ বাদ দিলে লাভ না থাকলে কোনো মূল্য নেই |
-| Holm সংশোধিত t-stat (১৩২টা পরীক্ষার family, সবচেয়ে কঠোর ধাপে ≈ ৩.৪) | ১২০টা একসাথে পরীক্ষা করলে কয়েকটা ভাগ্যক্রমেই ভালো দেখাবে |
+| Holm সংশোধিত t-stat (১৭৬টা পরীক্ষার family: ১৬০ জোড়া + ১৬ variant; সবচেয়ে কঠোর ধাপে ≈ ৩.৫) | ১৬০টা একসাথে পরীক্ষা করলে কয়েকটা ভাগ্যক্রমেই ভালো দেখাবে |
 | প্রথম ও শেষ অর্ধেক দুটোতেই লাভ | স্থায়িত্ব যাচাই |
 
 - পাস করলে সেই symbol ও variant `strategy_config.json`-এ লেখা হয়। bot তখন সেখানে **demo order** দেয়, আর Telegram-এ জানায়।
@@ -173,7 +173,7 @@ python start.py                           # doctor + watchdog + bot
 
 **ঐতিহাসিক data-য় pipeline test** (`python learning/learn.py --backfill`, প্রায় ২.৫ মাস):
 - মোট **5,137টা shadow trade** হয়েছে।
-- ১২০টা জোড়ার মধ্যে মাত্র **৩৯টা** লাভে ছিল।
+- ১২০টা জোড়ার মধ্যে মাত্র **৩৯টা** লাভে ছিল (Round 3-এর আগের ১২টা variant, M15)।
 - খরচের আগে গড় +0.038R, খরচ 0.105R, ফলে **খরচের পরে −0.067R/trade**।
 - সেরা জোড়ার t = 1.6, অথচ পাস করতে লাগে 3.34। **একটাও পাস করেনি।**
 

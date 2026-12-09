@@ -33,7 +33,8 @@ sys.path.insert(0, HERE)
 from settings import CONFIG  # noqa: E402
 from instruments import offline_spec, live_spec, account_type  # noqa: E402
 from risk.sizing import size_position  # noqa: E402
-from strategy.trend import StrategyParams, DEFAULT_PARAMS, latest_decision  # noqa: E402
+from strategy.trend import (StrategyParams, DEFAULT_PARAMS, PARAM_GRID,  # noqa: E402
+                            latest_decision, resample_closed)
 from execution.broker import Broker  # noqa: E402
 from utils.logger import get_logger  # noqa: E402
 from utils.notifier import send as tg_send  # noqa: E402
@@ -312,11 +313,45 @@ class Bot:
         msg = (f"🤖 <b>Bot v2 চালু</b> | {mode}\nSymbols: {', '.join(B.symbols)} | "
                f"TF {B.timeframe}\nStrategy: {self.params.label()} | risk {B.risk_frac:.2%}/trade\n"
                f"👻 Shadow learning: {len(B.shadow_symbols) if self.shadow else 0} symbol × "
-               f"12 variant (virtual)")
+               f"{len(PARAM_GRID)} variant (virtual)")
         log.info(msg.replace("<b>", "").replace("</b>", ""))
         if CONFIG.notify.notify_risk:
             tg_send(msg)
+        self.sizing_check(eq0)
         return True
+
+    def sizing_check(self, eq: float) -> list:
+        """
+        চালুর সময় যাচাই: বর্তমান equity ও risk সীমায় min lot (0.01) নেওয়া যায় কি?
+        H1-এ stop চওড়া (gold ≈ $60/0.01 lot) — ছোট account-এ সব trade skip হতে পারে।
+        চুপচাপ skip না করে আগেই পরিষ্কার জানাই।
+        """
+        warn = []
+        for sym in self.trade_symbols():
+            try:
+                df = self.bars(sym)
+                if df is None or len(df) < 50:
+                    continue
+                P = self.params_for(sym)
+                dec = latest_decision(df, P)
+                if dec["atr"] <= 0:
+                    continue
+                sz = size_position(eq, B.risk_frac, P.stop_atr * dec["atr"], dec["close"],
+                                   self.spec(sym), B.max_risk_usd,
+                                   mt5=self.broker.mt5 if self.broker.connected else None)
+                if not sz.ok and sz.risk_usd > 0:
+                    need = sz.risk_usd / max(B.risk_frac, 1e-9)
+                    warn.append(f"{sym}: min lot-এর ঝুঁকি ≈ ${sz.risk_usd:.0f}, কিন্তু সীমা "
+                                f"${min(eq * B.risk_frac, B.max_risk_usd):.0f} — trade skip হবে। "
+                                f"উপায়: demo balance ≥ ${need:,.0f} (BOT_MAX_RISK_USD ≥ "
+                                f"{sz.risk_usd:.0f}), অথবা Standard Cent account।")
+            except Exception as e:
+                log.debug(f"sizing_check {sym}: {e}")
+        for w in warn:
+            log.warning("⚠️ " + w)
+        if warn and CONFIG.notify.notify_risk:
+            tg_send("⚠️ <b>Sizing সতর্কতা</b>\n" + "\n".join(warn))
+        return warn
 
     # ---------- data ----------
     def bars(self, symbol):
@@ -338,7 +373,8 @@ class Bot:
         from data.feed import get_bars_for_symbol
         df = get_bars_for_symbol(symbol)
         # শেষ bar forming হতে পারে => বাদ দিই
-        return df.iloc[:-1].tail(B.history_bars).reset_index(drop=True)
+        df = resample_closed(df.iloc[:-1], B.timeframe)
+        return df.tail(B.history_bars).reset_index(drop=True)
 
     def params_for(self, symbol) -> StrategyParams:
         return self.per_symbol.get(symbol, self.params)

@@ -28,3 +28,8 @@ xauusd_bot/hedge_fund/learning/shadow_trades.csv
 xauusd_bot/hedge_fund/learning/shadow_state.json
 xauusd_bot/hedge_fund/learning/backfill_trades.csv
 xauusd_bot/hedge_fund/strategy_config.json
+
+# গবেষণার লম্বা ইতিহাস (research/fetch_history.py, ~45 MB)
+xauusd_bot/hedge_fund/data/long/
+xauusd_bot/hedge_fund/research/lab_results*.json
+xauusd_bot/hedge_fund/research/lab_trades*.csv

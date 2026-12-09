@@ -10,7 +10,10 @@
 — এতে নিশ্চিত হওয়া গেছে। load_long() UTC-তে রূপান্তর করে দেয়।
 দাম "point"-এ রাখা (XAU ×100, FX ×100000, JPY ×1000) — load_long() ভাগ করে দেয়।
 
-চালানো:  python research/fetch_history.py      (gh CLI অথবা internet লাগবে)
+দ্বিতীয় উৎস (download_extra): TheSnowGuru/... (Dukascopy-ধাঁচ, UTC) — gold ২০০৭–২০২৩,
+silver, Brent, US30/USTEC/US500/DAX, BTC/ETH; এবং ২০২৫-এর gold H1।
+
+চালানো:  python research/fetch_history.py      (gh CLI অথবা internet লাগবে; মোট ~৮০ MB)
 """
 from __future__ import annotations
 
@@ -55,6 +58,70 @@ def download(tf: str = "h1") -> None:
         print(f"⬇️ {s}: {len(data)/1e6:.1f} MB")
 
 
+# ── দ্বিতীয়, স্বাধীন উৎস (Dukascopy-ধাঁচের export, সময় UTC — gold-এর সবচেয়ে বড় ঘণ্টা
+#    শীতে 13, গ্রীষ্মে 12 UTC = US data 08:30 ET, তাই যাচাই করা) ──
+REPO2 = "TheSnowGuru/Stocks-Futures-Financial-Time-series-Tick-Bar-Data"
+SOURCE2 = {   # আমাদের নাম: repo-র path
+    "XAUUSD": "commodities/gold/XAUUSD_H1.csv",          # ২০০৭–২০২৩
+    "XAGUSD": "commodities/silver/XAGUSD_H1.csv",        # ২০১১–২০২৩
+    "UKOIL": "commodities/brent/BRENTCMDUSD_H1.csv",     # ২০১৩–২০২৩
+    "US30": "indices/dow30/USA30IDXUSD_H1.csv",
+    "USTEC": "indices/nasdaq100/USATECHIDXUSD_H1.csv",
+    "US500": "indices/s&p500/USA500IDXUSD_H1.csv",
+    "DE30": "indices/dax30/DEUIDXEUR_H1.csv",
+    "BTCUSD": "crypto/btcusd/BTCUSD_H1.csv",             # ২০১৭–২০২৩
+    "ETHUSD": "crypto/ethusd/ETHUSD_H1.csv",
+}
+# ২০২৫ gold H1 (MT5 export, broker time = NY+7) — "একদম নতুন" যাচাইয়ের জন্য
+GOLD_2025 = ("budimanlai/forex-tick", "data/XAUUSD_H1.csv")
+
+
+def _gh_raw(repo: str, path: str) -> bytes:
+    import urllib.parse
+    try:
+        return subprocess.run(
+            ["gh", "api", "-H", "Accept: application/vnd.github.raw",
+             f"repos/{repo}/contents/{urllib.parse.quote(path)}"],
+            capture_output=True, check=True).stdout
+    except Exception:
+        url = f"https://raw.githubusercontent.com/{repo}/HEAD/{urllib.parse.quote(path)}"
+        return urllib.request.urlopen(url, timeout=120).read()
+
+
+def download_extra() -> None:
+    os.makedirs(OUT, exist_ok=True)
+    for name, path in SOURCE2.items():
+        dst = os.path.join(OUT, f"{name}_src2_h1.csv")
+        if not (os.path.exists(dst) and os.path.getsize(dst) > 1000):
+            data = _gh_raw(REPO2, path)
+            if data[:200].lstrip().startswith(b"version https://git-lfs"):
+                print(f"✗ {name}: LFS pointer — বাদ"); continue
+            d = pd.read_csv(__import__("io").BytesIO(data), sep="\t")
+            out = pd.DataFrame({"time": pd.to_datetime(d["Time"]).dt.tz_localize("UTC"),
+                                "open": d["Open"], "high": d["High"], "low": d["Low"],
+                                "close": d["Close"]})
+            out.to_csv(dst, index=False)
+            print(f"⬇️ {name} (উৎস ২): {len(out)} bar")
+    dst = os.path.join(OUT, "XAUUSD_2025_h1.csv")
+    if not os.path.exists(dst):
+        raw = _gh_raw(*GOLD_2025)
+        b = pd.read_csv(__import__("io").BytesIO(raw), sep="\t")
+        b.columns = [c.strip("<>").lower() for c in b.columns]
+        t = pd.to_datetime(b["date"] + " " + b["time"], format="%Y.%m.%d %H:%M:%S")
+        t = (t - pd.Timedelta(hours=7)).dt.tz_localize(
+            "America/New_York", ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC")
+        o = pd.DataFrame({"time": t, "open": b["open"], "high": b["high"], "low": b["low"],
+                          "close": b["close"]}).dropna()
+        o.to_csv(dst, index=False)
+        print(f"⬇️ XAUUSD 2025: {len(o)} bar")
+
+
+def load_src2(name: str) -> pd.DataFrame:
+    d = pd.read_csv(os.path.join(OUT, f"{name}_src2_h1.csv"))
+    d["time"] = pd.to_datetime(d["time"], utc=True)
+    return d
+
+
 def load_long(sym: str, tf: str = "h1") -> pd.DataFrame:
     d = pd.read_csv(os.path.join(OUT, f"{sym}{tf}.csv"))
     t = pd.to_datetime(d["Date"]) - pd.Timedelta(hours=7)          # broker → New York
@@ -68,3 +135,4 @@ def load_long(sym: str, tf: str = "h1") -> pd.DataFrame:
 
 if __name__ == "__main__":
     download(sys.argv[1] if len(sys.argv) > 1 else "h1")
+    download_extra()

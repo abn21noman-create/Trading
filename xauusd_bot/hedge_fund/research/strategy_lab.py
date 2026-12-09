@@ -157,7 +157,9 @@ class Signals:
     max_day: int = 3
 
 
-def simulate(df: pd.DataFrame, sig: Signals, cost: float) -> pd.DataFrame:
+def simulate(df: pd.DataFrame, sig: Signals, cost: float, cost_frac: float = 0.0) -> pd.DataFrame:
+    """cost = price এককে নির্দিষ্ট খরচ; cost_frac = entry দামের ভগ্নাংশ (crypto/index-এর জন্য,
+    যেখানে দাম বছরে বছরে অনেক বদলায়)।"""
     t = df["time"]
     # দিন-নম্বর (resolution-নিরপেক্ষ: pandas 3-এ datetime "us" হতে পারে)
     day = (t.dt.tz_convert("UTC") - pd.Timestamp("1970-01-01", tz="UTC")).dt.days.to_numpy()
@@ -168,8 +170,9 @@ def simulate(df: pd.DataFrame, sig: Signals, cost: float) -> pd.DataFrame:
                             np.nan_to_num(sig.atr.astype(float)), float(sig.trail),
                             float(sig.target_r), int(sig.max_hold), day.astype(np.int64),
                             int(sig.max_day))
+    c_px = cost + cost_frac * df["open"].to_numpy(float)[e]
     tr = pd.DataFrame({"entry_time": t.iloc[e].to_numpy(), "exit_time": t.iloc[x].to_numpy(),
-                       "dir": d, "r_gross": r, "r_cost": cost / risk})
+                       "dir": d, "r_gross": r, "r_cost": c_px / risk})
     tr["r_net"] = tr["r_gross"] - tr["r_cost"]
     return tr
 
@@ -298,6 +301,17 @@ def s_squeeze(df, pct=0.10):
     ent = np.where(sq & (c > m + 2 * sd), 1, np.where(sq & (c < m - 2 * sd), -1, 0))
     a = atr(df, 14).to_numpy()
     return Signals(ent, 2.0 * a, (c < m).to_numpy(), (c > m).to_numpy(), a, trail=2.0)
+
+
+def s_bot(df, params=None, session_hours=None):
+    """bot-এর আসল signal (strategy/trend.compute_signals) — live-এর সাথে হুবহু এক।"""
+    from strategy.trend import compute_signals, DEFAULT_PARAMS
+    p = params or DEFAULT_PARAMS
+    sg = compute_signals(df, p, session_hours)
+    a = sg["atr"].to_numpy()
+    ent = np.where(sg["long_entry"], 1, np.where(sg["short_entry"], -1, 0))
+    return Signals(ent, p.stop_atr * a, sg["long_exit"].to_numpy(), sg["short_exit"].to_numpy(),
+                   a, trail=p.stop_atr)
 
 
 FAMILIES = {

@@ -279,7 +279,11 @@ class BotConfig:
     ⭐ নতুন bot.py (v2)-এর সব সেটিং: সহজ trend strategy + কঠোর risk।
     কারণ ও প্রমাণ: docs/RESEARCH_AND_FIX_বাংলা.md
     """
-    symbols: tuple = field(default_factory=lambda: _env_list("BOT_SYMBOLS", "XAUUSDm"))
+    # Round 4 (research/validate_default.py): একই DEFAULT নিয়ম কোনো tuning ছাড়া BTC/ETH-এ
+    # ২০১৭–২৩ সালে শক্তভাবে টেকে (Holm পাস, long ও short দুদিকেই, দ্বিগুণ খরচেও)।
+    # silver/তেল/index-এ টেকে না, তাই সেগুলো নেই।
+    symbols: tuple = field(default_factory=lambda: _env_list("BOT_SYMBOLS",
+                                                             "XAUUSDm,BTCUSDm,ETHUSDm"))
     # H1: research round 3-এ gold-এর trend নিয়ম H1-এ ১০ বছর টেকে, M15-এ নয়
     # (M15-এ ATR ছোট => stop অর্ধেক => খরচ/R দ্বিগুণ ও noise-এ stop-out)
     timeframe: str = field(default_factory=lambda: _env("BOT_TIMEFRAME", "H1"))

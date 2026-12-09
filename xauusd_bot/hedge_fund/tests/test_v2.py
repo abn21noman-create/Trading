@@ -435,6 +435,17 @@ class TestResearchRound3(unittest.TestCase):
         self.assertAlmostEqual(h1["close"].iloc[-1], df["close"].iloc[39])
         self.assertIs(resample_closed(h1, "H1"), h1)  # ইতিমধ্যে H1 => অপরিবর্তিত
 
+    def test_lab_cost_frac(self):
+        from research.strategy_lab import Signals, simulate
+        n = 5
+        t = pd.date_range("2026-01-05", periods=n, freq="1h", tz="UTC")
+        df = pd.DataFrame({"time": t, "open": [1000.0] * n, "high": [1000.5] * n,
+                           "low": [999.5] * n, "close": [1000.0] * n})
+        z = np.zeros(n, bool)
+        sig = Signals(np.array([1, 0, 0, 0, 0]), np.full(n, 10.0), z, z, np.ones(n))
+        tr = simulate(df, sig, cost=0.0, cost_frac=0.001)        # দামের 0.1% = 1.0
+        self.assertAlmostEqual(tr["r_cost"].iloc[0], 0.1)        # 1.0 / risk 10
+
     def test_lab_sim_worst_case(self):
         from research.strategy_lab import Signals, simulate
         n = 6

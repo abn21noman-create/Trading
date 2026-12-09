@@ -62,6 +62,8 @@ PARAM_GRID: tuple[StrategyParams, ...] = tuple(
 # মধ্যে সেরা ছিল L192h-S3; তারপর না-দেখা ২০১৯–২২ (+0.35R/trade) ও ২০২৫–২৬ data-তেও
 # (+0.22R) লাভ, long ও short দুদিকেই, দ্বিগুণ খরচেও টেকে। মোট 478 trade, t ≈ 2.8।
 # ⚠️ শুধু H1 bar-এ (ATR H1-এ মাপা হয়) — M15-এ একই নিয়ম অনেক দুর্বল (stop অর্ধেক হয়ে যায়)।
+# Round 4 (research/validate_default.py): স্বাধীন ১৬.৬ বছরের gold data-য় গড় +0.12R (মসৃণ
+# plateau), কিন্তু ২০২২–২৩-এ লস — gold-এ edge দুর্বল। একই নিয়ম BTC/ETH-এ শক্ত (t 3–4)।
 DEFAULT_PARAMS = StrategyParams(kind="donchian", lookback_h=192, stop_atr=3.0)
 
 

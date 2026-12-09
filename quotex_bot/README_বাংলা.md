@@ -33,6 +33,23 @@
 
 👉 **সিদ্ধান্ত: এই কোড থেকে কিছুই ব্যবহার করা যায় না।** কাউকে টাকা দিয়ে "আনলকড কোড" কিনবে না।
 
+### ১.১-ক github.com/cbtradersbd: ৪১টা repo-র সবগুলো ক্লোন করে দেখা (২০২৬-১১-২৯)
+
+| মাপকাঠি | ফল |
+|---|---|
+| ৪১টা repo-তে মোট Python কোড | **~৩,০০০ লাইন**। সবচেয়ে বড়টাও ২৪৭ লাইন। ১১টা repo-তে ১৪ লাইন বা তার কম, তার মধ্যে ৪টায় কোনো কোডই নেই, শুধু README |
+| Quotex-API, Pocket-Option-API, IQ-Option-API, Binolla-API | **একই কপি**। `engine.py`, `martingale.py` হুবহু এক (md5 মিলেছে), শুধু ব্রোকারের নাম বদলানো। চারটাতেই একই ২টা SyntaxError |
+| `quotex-otc-signal-engine` ("৯০%+ accuracy") | ১২ লাইন। সবসময় একই সিগন্যাল ফেরত দেয়: `"PUT", "winrate": "91%"`, কোনো হিসাব ছাড়াই |
+| `quotex-affiliate-verify-bot` | `verify_trader_id()` যেকোনো UID-কে কিছু যাচাই না করেই `"VERIFIED"` বলে দেয় |
+| `cb-vip-signals-telegram-engine` | `/signals` কমান্ড সবসময় একই বার্তা দেয়: "EURUSD_otc CALL, Winrate 92.4%"। win-rate আগে থেকেই লেখা: `0.92 if aligned else 0.74` |
+| `cb-market-hacker(-ai-terminal)` | payout লেখা আছে স্থির `92` আর `"88%"`। "লাইসেন্স যাচাই" মানে key-টা শুধু `CB-`/`VIP-`/`DEMO-` দিয়ে শুরু হলো কিনা দেখা। "API কল" আসলে শুধু `/docs` পেজটা খোলে |
+| `quotex-round-number-snr-tracker` (Chrome extension) | এটাও SyntaxError-এর কারণে চলে না, আর দাম লেখা আছে স্থির `1.08500`। ক্ষতিকর কিছু পাইনি (কুকি বা পাসওয়ার্ড চুরি, বা বাইরে ডাটা পাঠানো, কোনোটাই নেই)। তবু Quotex পেজে এমন স্ক্রিপ্ট ঢোকানোর extension ইনস্টল করবে না |
+| কোডে কোথায় কোথায় লিংক আছে | `api1.api.cbtradersbd.com/docs` ৮৮ বার, `t.me/YouKnowWho_am` ৫৫ বার, আর তাদের দুটো Telegram বট ৭০ বার |
+| commit-এর ইতিহাস | সব repo একসাথে, কয়েক মিনিটের ব্যবধানে আপডেট হয়েছে (২৮ আগস্ট, ১৪ সেপ্টেম্বর, ২৭ অক্টোবর)। commit বার্তাগুলোর মধ্যে আছে "optimize SEO keywords", "sync repository timestamps", "verified badge" |
+| নিরাপত্তা স্ক্যান | `eval`/`exec`/`base64`/`subprocess`, কুকি, পাসওয়ার্ড, SSID, কোনোটাই নেই। মানে ম্যালওয়্যার নয়, শুধু বিজ্ঞাপন |
+
+👉 **৪১টার মধ্যে একটাতেও কোনো কাজের ট্রেডিং, ডাটা বা সিগন্যাল লজিক নেই।** এগুলো GitHub-এ SEO করে মানুষকে Telegram-এ নিয়ে যাওয়ার ব্যবস্থা। সেখানে পেইড key, "আনলকড কোড", VIP সিগন্যাল আর ব্রোকারের affiliate রেজিস্ট্রেশন বিক্রি হয়।
+
 ### ১.২ api1.api.cbtradersbd.com/docs
 - এটা একটা আসল চলমান FastAPI সার্ভার (v2.6.0)। Quotex, Pocket Option, Binolla আর IQ Option-এর **শুধু মার্কেট ডাটা** দেয়: candles, ticks, payout, pairs ইত্যাদি।
 - এখানে **ট্রেড করার কোনো endpoint নেই।**

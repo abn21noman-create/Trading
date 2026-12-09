@@ -33,3 +33,8 @@ xauusd_bot/hedge_fund/strategy_config.json
 xauusd_bot/hedge_fund/data/long/
 xauusd_bot/hedge_fund/research/lab_results*.json
 xauusd_bot/hedge_fund/research/lab_trades*.csv
+
+# Quotex গবেষণা ডাটা (~220 MB, research/fetch_m1.py আবার নামায়) আর রানটাইম journal
+quotex_bot/data/
+quotex_bot/journal/
+quotex_bot/research/*_results*.csv

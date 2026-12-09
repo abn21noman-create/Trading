@@ -1,0 +1,133 @@
+// চালাও:  node quotex_bot/tests/test_extension.js
+"use strict";
+const assert = require("assert");
+const path = require("path");
+const fs = require("fs");
+const vm = require("vm");
+const C = require(path.join(__dirname, "..", "extension", "core.js"));
+
+let passed = 0;
+const SIG_MODE = process.argv[2] === "--signals" || process.argv[2] === "--forward";
+function test(name, fn) {
+  if (SIG_MODE) return;
+  try { fn(); passed++; console.log("ok  -", name); }
+  catch (e) { console.error("FAIL-", name, "\n", e); process.exitCode = 1; }
+}
+
+test("tick frame (binary, \\x04 prefix) parse", () => {
+  const st = {};
+  const r = C.parseFrame('\u0004[["EURUSD_otc",1700000000.123,1.08452,0],["AUDCAD",1700000000.5,0.9,1]]', st);
+  assert.deepStrictEqual(r.ticks, [["EURUSD_otc", 1700000000.123, 1.08452], ["AUDCAD", 1700000000.5, 0.9]]);
+});
+
+test("control/ping frames ignored", () => {
+  for (const f of ["2", "3", "40", '0{"sid":"x"}', '42["s_authorization"]', "", null]) {
+    const r = C.parseFrame(f, {});
+    assert.strictEqual(r.ticks.length, 0);
+  }
+});
+
+test("instruments placeholder → payouts", () => {
+  const st = {};
+  C.parseFrame('451-["instruments/list",{"_placeholder":true,"num":0}]', st);
+  assert.strictEqual(st.pending, "instruments/list");
+  const mk = (sym, pay, turbo, p1m) => {
+    const a = new Array(30).fill(0);
+    a[0] = 1; a[1] = sym; a[2] = sym + " name"; a[5] = pay; a[18] = turbo; a[a.length - 9] = p1m;
+    return a;
+  };
+  const list = [mk("EURUSD_otc", 90, 92, 86), mk("CADCHF_otc", 88, 86, 88), mk("EURJPY", 87, 87, 87), mk("X", 0, 0, 0)];
+  const r = C.parseFrame("\u0004" + JSON.stringify(list), st);
+  assert.strictEqual(r.payouts.EURUSD_otc, 0.86);   // রক্ষণশীল: সবচেয়ে কম
+  assert.strictEqual(r.payouts.CADCHF_otc, 0.86);
+  assert.strictEqual(r.payouts.EURJPY, 0.87);
+  assert.ok(!("X" in r.payouts));
+  assert.strictEqual(st.pending, null);
+});
+
+test("history frame → candles / ticks", () => {
+  const r = C.parseFrame('\u0004{"asset":"EURUSD_otc","period":60,"candles":[[1700000040,1.1,1.2,1.25,1.05]],"history":[[1700000100.5,1.21,0]]}', {});
+  assert.strictEqual(r.history.length, 1);
+  assert.deepStrictEqual(r.history[0].candles[0], { t: 1700000040, o: 1.1, c: 1.2, h: 1.25, l: 1.05 });
+  assert.deepStrictEqual(r.history[0].ticks[0], [1700000100.5, 1.21]);
+});
+
+test("CandleBook builds OHLC and closes on next minute", () => {
+  const b = new C.CandleBook();
+  const t0 = 1700000040; // মিনিটের শুরু
+  assert.strictEqual(b.addTick("A", t0 + 1, 10).length, 0);
+  b.addTick("A", t0 + 20, 12); b.addTick("A", t0 + 30, 9); b.addTick("A", t0 + 59.9, 11);
+  b.addTick("A", t0 - 5, 99); // পুরোনো tick বাদ
+  const closed = b.addTick("A", t0 + 61, 11.5);
+  assert.strictEqual(closed.length, 1);
+  assert.deepStrictEqual(closed[0], { t: t0, o: 10, h: 12, l: 9, c: 11, n: 4 });
+  assert.strictEqual(b.closeStale(t0 + 121).length, 0);
+  assert.strictEqual(b.closeStale(t0 + 122).length, 1);
+  assert.strictEqual(b.get("A").length, 2);
+});
+
+test("ForwardTester: entry = next open, result = close of S+E, gap → void", () => {
+  const f = new C.ForwardTester({ expiry: 3 });
+  const S = 1700000040;
+  f.add("A", S, 1, 0.9);
+  assert.strictEqual(f.add("A", S, 1, 0.9), null); // একসাথে একটাই
+  f.onClosed("A", { t: S + 60, o: 100, c: 100.5 });
+  f.onClosed("A", { t: S + 120, o: 100.5, c: 99 });
+  const fin = f.onClosed("A", { t: S + 180, o: 99, c: 100.2 });
+  assert.strictEqual(fin.length, 1);
+  assert.strictEqual(fin[0].entry, 100);
+  assert.strictEqual(fin[0].res, 1);
+  f.add("A", S + 180, -1, 0.9);
+  const v = f.onClosed("A", { t: S + 300, o: 1, c: 1 }); // S+240 নেই → void
+  assert.strictEqual(v[0].res, null);
+  const st = f.stats();
+  assert.strictEqual(st.n, 1);
+  assert.ok(Math.abs(st.pnl - 0.9) < 1e-12);
+});
+
+test("inject.js hooks only socket.io and forwards frames, WebSocket still works", () => {
+  const posted = [];
+  class FakeWS {
+    constructor(url) { this.url = url; this.l = []; }
+    addEventListener(t, fn) { this.l.push(fn); }
+    emit(data) { for (const fn of this.l) fn({ data }); }
+  }
+  FakeWS.OPEN = 1;
+  const win = { WebSocket: FakeWS, location: { origin: "https://market-qx.info" },
+    postMessage: (m, o) => posted.push([m, o]) };
+  const ctx = { window: win, TextDecoder, Blob: class {}, Reflect, Proxy };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "inject.js"), "utf8"), ctx);
+  const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
+  assert.ok(ws instanceof FakeWS);
+  assert.strictEqual(win.WebSocket.OPEN, 1);
+  ws.emit("42[\"x\"]");
+  ws.emit(new TextEncoder().encode('\u0004[["A",1700000000,1,0]]').buffer);
+  assert.strictEqual(posted.length, 2);
+  assert.strictEqual(posted[1][0].text, '\u0004[["A",1700000000,1,0]]');
+  assert.strictEqual(posted[1][1], "https://market-qx.info");
+  const other = new win.WebSocket("wss://example.com/chat");
+  other.emit("hi");
+  assert.strictEqual(posted.length, 2);
+});
+
+// Python-এর সাথে মিল: stdin-এ {"close": [...]} দিলে signals প্রিন্ট করে (test_quotex.py ব্যবহার করে)
+if (process.argv[2] === "--forward") {
+  // content.js-এর একই ক্রম: ক্যান্ডেল বন্ধ → আগে ফল মেলাও → তারপর সিগন্যাল → ভার্চুয়াল ট্রেড
+  const inp = JSON.parse(fs.readFileSync(0, "utf8"));
+  const f = new C.ForwardTester({ expiry: inp.expiry });
+  const closes = [];
+  const out = [];
+  for (const c of inp.candles) {
+    for (const t of f.onClosed("A", c)) if (t.res !== null) out.push([t.S, t.res]);
+    closes.push(c.c);
+    const s = C.rsiBbRev(closes.slice(-200));
+    const d = s[s.length - 1];
+    if (closes.length >= 40 && d) f.add("A", c.t, d, 0.9);
+  }
+  process.stdout.write(JSON.stringify(out));
+} else if (process.argv[2] === "--signals") {
+  const inp = JSON.parse(fs.readFileSync(0, "utf8"));
+  process.stdout.write(JSON.stringify(C.rsiBbRev(inp.close)));
+} else {
+  console.log(`\n${passed} টেস্ট পাস`);
+}

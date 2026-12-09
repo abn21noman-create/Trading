@@ -1,5 +1,8 @@
 """চালাও:  cd quotex_bot && python -m unittest discover -s tests -v   (ডাটা ডাউনলোড লাগে না)"""
+import json
 import os
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -174,6 +177,40 @@ class TestPaper(unittest.TestCase):
         self.assertEqual(st["n"], 0)
 
 
+NODE = shutil.which("node")
+EXT_TEST = os.path.join(ROOT, "tests", "test_extension.js")
+
+
+@unittest.skipUnless(NODE, "node নেই")
+class TestExtensionParity(unittest.TestCase):
+    """Chrome extension-এর JS লজিক Python গবেষণার সাথে হুবহু মেলে কি না।"""
+
+    def _node(self, mode, payload):
+        r = subprocess.run([NODE, EXT_TEST, mode], input=json.dumps(payload), capture_output=True,
+                           text=True, check=True)
+        return json.loads(r.stdout)
+
+    def test_signals_match_python(self):
+        for seed in (1, 2, 3):
+            df = synth(3000, seed=seed)
+            js = np.array(self._node("--signals", {"close": df.close.tolist()}), dtype=float)
+            np.testing.assert_array_equal(js, rsi_bb_rev(df.close.values))
+
+    def test_forward_matches_lab_next_open(self):
+        df = synth(4000, seed=5)
+        # JS পায় শুধু শেষ 200 ক্যান্ডেল — EWM শুরুর প্রভাব নগণ্য কিনা সেটাও এখানে যাচাই হয়
+        sig = binary_lab.strategies(df)["rsi_bb_rev"]
+        ii, dd, rr = binary_lab.simulate(df, sig, 3, entry="next_open")
+        cs = [dict(t=int(t.timestamp()), o=o, h=h, l=l, c=c)
+              for t, o, h, l, c in zip(df.time, df.open, df.high, df.low, df.close)]
+        js = self._node("--forward", {"expiry": 3, "candles": cs})
+        lab = {int(df.time.iloc[i].timestamp()): int(r) for i, r in zip(ii, rr)}
+        jsd = {int(S): int(r) for S, r in js}
+        common = set(lab) & set(jsd)
+        self.assertGreater(len(common), 0.97 * len(lab))           # প্রায় সব একই সিগন্যাল
+        self.assertTrue(all(lab[k] == jsd[k] for k in common))     # আর একই ফল
+
+
 class TestLab(unittest.TestCase):
     def test_no_overlap_and_gap_skip(self):
         df = synth(500)
@@ -185,6 +222,21 @@ class TestLab(unittest.TestCase):
         t = df2.time.values
         for i in ii2:   # প্রতিটা ট্রেডের এক্সপায়ারি ক্যান্ডেল বাস্তবে আছে
             self.assertIn(t[i] + np.timedelta64(5, "m"), set(t))
+
+    def test_otc_lab_on_recorder_csv(self):
+        import tempfile
+        import otc_lab
+        df = synth(1500, seed=9)
+        df["symbol"] = "EURUSD_otc"; df["ticks"] = 5
+        df["time_utc"] = df.time.dt.strftime("%Y-%m-%d %H:%M:%S")
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
+            df[["time_utc", "symbol", "open", "high", "low", "close", "ticks"]].to_csv(f, index=False)
+        data = otc_lab.load_recorder_csv([f.name])
+        self.assertEqual(len(data["EURUSD_otc"]), 1500)
+        R = otc_lab.run(data, 0.86)
+        self.assertEqual(len(R), 18 * 4)
+        self.assertEqual(int(R["pass"].sum()), 0)        # random walk-এ কোনো edge থাকার কথা না
+        os.unlink(f.name)
 
     def test_holm(self):
         adj = binary_lab.holm(np.array([0.01, 0.04, 0.03]))

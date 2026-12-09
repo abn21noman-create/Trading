@@ -167,7 +167,8 @@ quotex_bot/
 │   ├── binary_lab.py      ← ১৮ স্ট্র্যাটেজি × ১০ মার্কেট × ৫ এক্সপায়ারি
 │   ├── replicate_gold.py  ← নিয়ম আগে লেখা স্বাধীন যাচাই
 │   └── martingale_sim.py  ← মার্টিংগেল Monte Carlo
-└── tests/test_quotex.py   ← ১৬টা টেস্ট (লাইভ পেপার-লজিক = গবেষণা ল্যাব, হুবহু মেলে)
+├── extension/             ← Chrome extension: Quotex পেজ থেকে লাইভ/OTC ডাটা + সিগন্যাল (ট্রেড করে না)
+└── tests/                 ← test_quotex.py (১৯টা) + test_extension.js (৭টা)
 ```
 
 **নিরাপত্তার নিয়ম (কোডেই বসানো):**
@@ -186,7 +187,8 @@ quotex_bot/
 cd quotex_bot
 pip install -r requirements.txt
 python research/fetch_m1.py                 # একবার, ডাটা নামাবে
-python -m unittest discover -s tests        # ১৬ টেস্ট
+python -m unittest discover -s tests        # ১৯ টেস্ট
+node tests/test_extension.js                # ৭ টেস্ট (extension)
 
 # অফলাইন রিপ্লে (কোনো key লাগে না)
 python signal_bot.py --replay --symbols XAUUSD --payout 0.90 --no-limits
@@ -209,6 +211,38 @@ python signal_bot.py     # journal/paper_trades.csv-এ সব লেখা থ�
 এই উদাহরণই দেখায়, কয়েকশো ট্রেডেও ভাগ্য আর সত্যিকারের দক্ষতা আলাদা করা যায় না।
 
 ---
+
+## ৬-ক. Quotex-এর লাইভ/OTC ডাটা: Chrome extension "QX Recorder" (`extension/`)
+
+**প্রশ্ন ছিল:** কোনো ব্যবস্থা কি আছে যেটা Quotex-এর লাইভ OTC ডাটা পড়ে বটের মাধ্যমে prediction দেবে?
+
+**সম্ভাব্য পথগুলো:**
+
+| পথ | ডাটা | ঝুঁকি | সিদ্ধান্ত |
+|---|---|---|---|
+| cbtradersbd / otcharts API | OTC সহ | পেইড বা ফ্রি key; থার্ড-পার্টির দাম Quotex-এর সাথে নাও মিলতে পারে | `qx/feeds.py`-এ আগেই আছে |
+| pyquotex (SSID দিয়ে লগইন) | OTC সহ, ট্রেডও করতে পারে | তোমার সেশন কোডের হাতে চলে যায়, Cloudflare ব্লক করে, বট-নিষেধ ভাঙে | বানাইনি |
+| **নিজের ব্রাউজারে extension** | **ঠিক যে দাম তোমার স্ক্রিনে আসে, OTC সহ** | কোনো লগইন বা key লাগে না, কিছু পাঠায় না, ট্রেড করে না | ✅ বানানো হয়েছে |
+
+**Extension কী করে:**
+- পেজের websocket-এ যা আসে শুধু সেটা পড়ে (tick আর payout)।
+- ১ মিনিটের ক্যান্ডেল বানায়।
+- যাচাই-করা `rsi_bb_rev` সিগন্যাল দেখায়, payout-গেট আর শব্দ সহ।
+- প্রতিটা সিগন্যালের ভার্চুয়াল ফল আর Wilson-রায় দেখায়, আসল মার্কেট আর OTC আলাদা করে।
+- CSV export করা যায়।
+
+**OTC-তে কোনো স্ট্র্যাটেজি কাজ করে কি না, তা যাচাইয়ের উপায়:**
+1. Extension দিয়ে কয়েক দিন ডাটা রেকর্ড করো।
+2. তারপর চালাও `python research/otc_lab.py qx_candles.csv --payout 0.86`।
+3. এটা একই ১৮টা স্ট্র্যাটেজি পরীক্ষা করে, IS/OOS ভাগ করে আর Holm সংশোধন দিয়ে।
+
+**টেস্ট:**
+- `node tests/test_extension.js`-এ ৭টা টেস্ট।
+- Python-এ parity টেস্ট আছে। JS-এর সিগন্যাল আর ভার্চুয়াল ফল Python গবেষণা ল্যাবের সাথে হুবহু মেলে।
+
+ইনস্টল আর ব্যবহারের নিয়ম: [`extension/README_বাংলা.md`](extension/README_বাংলা.md)
+
+⚠️ Quotex-এর websocket ফরম্যাট নেওয়া হয়েছে open-source pyquotex লাইব্রেরি থেকে। এই sandbox থেকে Quotex সাইটে ঢোকা যায় না, তাই লাইভ সাইটে চালিয়ে পরীক্ষা করা হয়নি। প্যানেলে ফ্রেম আসছে কিন্তু দাম না এলে "ডিবাগ" ফাইলটা দিয়ো।
 
 ## ৭. পরামর্শ
 1. আসল টাকা দেবে না। আগে **কমপক্ষে ১,০০০টা পেপার ট্রেড** করো। Wilson-এর নিচের সীমা break-even-এর উপরে না উঠলে ধরে নাও কোনো edge নেই।

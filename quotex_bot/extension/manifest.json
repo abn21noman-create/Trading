@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "QX Recorder (শুধু ডাটা + সিগন্যাল, ট্রেড করে না)",
+  "version": "1.0.0",
+  "description": "Quotex ওয়েব পেজে যে দাম আসে তা পড়ে ১-মিনিট ক্যান্ডেল বানায়, যাচাই-করা সিগন্যাল দেখায় আর তার ভার্চুয়াল ফল গোনে। কোনো অর্ডার পাঠায় না।",
+  "permissions": ["storage", "unlimitedStorage"],
+  "content_scripts": [
+    {
+      "matches": ["https://market-qx.info/*", "https://*.market-qx.info/*", "https://qxbroker.com/*", "https://*.qxbroker.com/*", "https://quotex.com/*", "https://*.quotex.com/*", "https://quotex.io/*", "https://*.quotex.io/*"],
+      "js": ["inject.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://market-qx.info/*", "https://*.market-qx.info/*", "https://qxbroker.com/*", "https://*.qxbroker.com/*", "https://quotex.com/*", "https://*.quotex.com/*", "https://quotex.io/*", "https://*.quotex.io/*"],
+      "js": ["core.js", "content.js"],
+      "css": ["panel.css"],
+      "run_at": "document_start"
+    }
+  ]
+}

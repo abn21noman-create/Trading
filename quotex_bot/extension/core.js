@@ -405,10 +405,97 @@
     return F;
   }
 
+  // ------------------------------------------------------------------ v2 ফিচার (qx/features2.py-এর হুবহু)
+  const EXTRA = ["ret5", "ret15", "ret60", "pos30", "pos120", "vol_ratio", "ac30", "ac_x_ret1",
+    "col_sum5", "body1", "body2", "ema200_dist", "wick_bal3", "rng_trend"];
+  const FEATURES2 = FEATURES.concat(EXTRA);
+
+  function rsumExact(x, n) {
+    const out = new Array(x.length);
+    for (let i = 0; i < x.length; i++) {
+      let s = 0;
+      for (let j = Math.max(0, i - n + 1); j <= i; j++) s += x[j];
+      out[i] = s;
+    }
+    return out;
+  }
+  function rext(x, n, isMax) {
+    const out = new Array(x.length);
+    for (let i = 0; i < x.length; i++) {
+      let m = x[i];
+      for (let j = Math.max(0, i - n + 1); j < i; j++) m = isMax ? Math.max(m, x[j]) : Math.min(m, x[j]);
+      out[i] = m;
+    }
+    return out;
+  }
+
+  function computeFeatures2(candles) {
+    const F = computeFeatures(candles);
+    const o = candles.map((x) => x.o), h = candles.map((x) => x.h), l = candles.map((x) => x.l), c = candles.map((x) => x.c);
+    const N = c.length;
+    const rng = c.map((_, i) => Math.max(h[i] - l[i], 1e-12));
+    const c1 = roll(c, 1);
+    const tr = c.map((_, i) => Math.max(h[i] - l[i], Math.abs(h[i] - c1[i]), Math.abs(l[i] - c1[i])));
+    const atr = ewmAlpha(tr, 1 / 14).map((v) => Math.max(v, 1e-12));
+    const atrL = ewmAlpha(tr, 1 / 240);
+    const c5 = roll(c, 5), c15 = roll(c, 15), c60 = roll(c, 60);
+    const hh30 = rext(h, 30, true), ll30 = rext(l, 30, false), hh120 = rext(h, 120, true), ll120 = rext(l, 120, false);
+    const r = c.map((v, i) => v - c1[i]);
+    const r1 = roll(r, 1);
+    const num = rsumExact(r.map((v, i) => v * r1[i]), 30), den = rsumExact(r.map((v) => v * v), 30);
+    const col = c.map((v, i) => sign(v - o[i]));
+    const cs5 = rsumExact(col, 5);
+    const bodyN = c.map((v, i) => (v - o[i]) / rng[i]);
+    const b1 = roll(bodyN, 1), b2 = roll(bodyN, 2);
+    const e200 = ema(c, 200);
+    const wb = rsumExact(c.map((v, i) => (Math.min(o[i], v) - l[i]) / rng[i] - (h[i] - Math.max(o[i], v)) / rng[i]), 3);
+    const er5 = ema(rng, 5), er30 = ema(rng, 30);
+    for (const k of EXTRA) F[k] = new Array(N).fill(0);
+    for (let i = 0; i < N; i++) {
+      if (i < 200) { for (const k of FEATURES) F[k][i] = 0; continue; }
+      F.ret5[i] = clip((c[i] - c5[i]) / atr[i], -10, 10);
+      F.ret15[i] = clip((c[i] - c15[i]) / atr[i], -15, 15);
+      F.ret60[i] = clip((c[i] - c60[i]) / atr[i], -25, 25);
+      F.pos30[i] = ((c[i] - ll30[i]) / Math.max(hh30[i] - ll30[i], 1e-12)) * 2 - 1;
+      F.pos120[i] = ((c[i] - ll120[i]) / Math.max(hh120[i] - ll120[i], 1e-12)) * 2 - 1;
+      F.vol_ratio[i] = clip(atr[i] / Math.max(atrL[i], 1e-12), 0, 5);
+      F.ac30[i] = clip(num[i] / Math.max(den[i], 1e-18), -1, 1);
+      F.ac_x_ret1[i] = F.ac30[i] * F.ret1[i];
+      F.col_sum5[i] = cs5[i] / 5;
+      F.body1[i] = b1[i];
+      F.body2[i] = b2[i];
+      F.ema200_dist[i] = clip((c[i] - e200[i]) / atr[i], -20, 20);
+      F.wick_bal3[i] = wb[i] / 3;
+      F.rng_trend[i] = clip(er5[i] / Math.max(er30[i], 1e-12), 0, 5);
+    }
+    return F;
+  }
+
+  /** LightGBM গাছ (research-এ compact করা): প্রতিটা গাছ {f,t,l,r,v}; child < 0 মানে পাতা ~child */
+  function gbmRaw(gbm, F, i) {
+    let z = 0;
+    for (const tr of gbm.trees) {
+      let n = 0;
+      for (;;) {
+        const x = F[gbm.features[tr.f[n]]][i];
+        const nx = x <= tr.t[n] ? tr.l[n] : tr.r[n];
+        if (nx < 0) { z += tr.v[~nx]; break; }
+        n = nx;
+      }
+    }
+    return z;
+  }
+
   function sigmoid(z) { return 1 / (1 + Math.exp(-z)); }
 
   /** মডেল (research/next_candle_model.json) দিয়ে শেষ ক্যান্ডেলের পরে "উপরে যাওয়ার" সম্ভাবনা */
   function predictUp(model, F, i) {
+    if (model.kind === "gbm") return sigmoid(gbmRaw(model, F, i));
+    if (model.kind === "ens") {
+      let p = 0;
+      for (const m of model.members) p += predictUp(m, F, i);
+      return p / model.members.length;
+    }
     let z = model.b;
     for (let k = 0; k < model.features.length; k++) {
       const x = F[model.features[k]][i];
@@ -421,9 +508,10 @@
   function analyze(candles, model, opts) {
     opts = opts || {};
     const th = opts.threshold == null ? 0.04 : opts.threshold;
-    const win = candles.slice(-300);
-    if (win.length < 60) return null;
-    const F = computeFeatures(win);
+    const v2 = !!(model && model.v === 2);
+    const win = candles.slice(v2 ? -600 : -300);
+    if (win.length < (v2 ? 260 : 60)) return null;
+    const F = v2 ? computeFeatures2(win) : computeFeatures(win);
     const i = win.length - 1;
     const patterns = [];
     for (const p of PATTERNS) {
@@ -441,11 +529,17 @@
     const conf = Math.abs(p - 0.5);
     const closes = win.map((x) => x.c);
     const rb = rsiBbRev(closes);
-    return {
-      t: win[i].t, pUp: p, dir: p > 0.5 ? 1 : -1, conf, strong: conf >= th,
-      patterns, votes, rsibb: rb[rb.length - 1],
-      level: conf >= 0.08 ? "খুব শক্ত" : conf >= 0.06 ? "শক্ত" : conf >= th ? "মাঝারি" : "দুর্বল",
-    };
+    let level, strong;
+    if (model && model.levels) {
+      // লেভেল = গবেষণার ভ্যালিড ডাটায় আত্মবিশ্বাসের quantile (c05 = সেরা 0.5% ক্যান্ডেল …)
+      const L = model.levels;
+      level = conf >= L.c05 ? "খুব শক্ত" : conf >= L.c1 ? "শক্ত" : conf >= L.c2 ? "মাঝারি" : "দুর্বল";
+      strong = conf >= (L[opts.minLevel || "c1"] != null ? L[opts.minLevel || "c1"] : L.c1);
+    } else {
+      level = conf >= 0.08 ? "খুব শক্ত" : conf >= 0.06 ? "শক্ত" : conf >= th ? "মাঝারি" : "দুর্বল";
+      strong = conf >= th;
+    }
+    return { t: win[i].t, pUp: p, dir: p > 0.5 ? 1 : -1, conf, strong, patterns, votes, rsibb: rb[rb.length - 1], level };
   }
 
   // ------------------------------------------------------------------ CSV
@@ -462,7 +556,8 @@
 
   const api = { TF, jsonPart, parseFrame, payoutFromInstrument, CandleBook, rsi, bbands, rsiBbRev,
     breakeven, wilson, ForwardTester, toCSV, RESEARCH_WINRATE,
-    PATTERNS, NUMERIC, FEATURES, PATTERN_BN, computeFeatures, predictUp, analyze };
+    PATTERNS, NUMERIC, FEATURES, PATTERN_BN, computeFeatures, predictUp, analyze,
+    EXTRA, FEATURES2, computeFeatures2, gbmRaw };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.QXCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

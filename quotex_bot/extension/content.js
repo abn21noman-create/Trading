@@ -1,5 +1,5 @@
 /*
- * QX Recorder v2 — content script (isolated world)
+ * QX Recorder v3 — content script (isolated world)
  *
  * inject.js → ফ্রেম → core.js: tick/candle/payout → প্রতিটা অ্যাসেটে পূর্ণ বিশ্লেষণ
  *   (১০টা ক্যান্ডেল প্যাটার্ন + RSI/BB/EMA/Stoch/MACD + গবেষণা-মডেল) → "পরের ক্যান্ডেল" prediction
@@ -17,7 +17,7 @@
   window.__qxrContent = true;
 
   const DEFAULTS = {
-    minPayout: 90, manualPayout: 0, thresholdPct: 4, beep: true, otcSignals: true,
+    minPayout: 90, manualPayout: 0, minLevel: "c1", beep: true, otcSignals: true,
     scanAll: false, scanMax: 25, scanMinPayout: 80, collapsed: false, onlySignals: false,
   };
   let cfg = Object.assign({}, DEFAULTS);
@@ -110,7 +110,7 @@
 
   function refreshAnalysis(sym) {
     const cs = contiguousTail(book.get(sym));
-    analysis[sym] = C.analyze(cs, MODEL, { threshold: cfg.thresholdPct / 100 });
+    analysis[sym] = C.analyze(cs, MODEL, { minLevel: cfg.minLevel });
     return analysis[sym];
   }
 
@@ -165,8 +165,8 @@
       const sym = scanQueue.shift();
       const have = contiguousTail(book.get(sym)).length;
       const t = Math.floor(n);
-      // offset = সেকেন্ড (pyquotex: period*200)। প্রথমবার ৩০০ ক্যান্ডেল, পরে শুধু শেষ ১০টা
-      const payload = { asset: sym, index: t * 100 + (scanSent % 100), time: t, offset: have >= 250 ? 600 : 18000, period: 60 };
+      // offset = সেকেন্ড (pyquotex: period*200)। প্রথমবার ৬০০ ক্যান্ডেল, পরে শুধু শেষ ১০টা
+      const payload = { asset: sym, index: t * 100 + (scanSent % 100), time: t, offset: have >= 300 ? 600 : 36000, period: 60 };
       window.postMessage({ __qxr_cmd: 1, text: '42["history/load",' + JSON.stringify(payload) + "]" }, window.location.origin);
       scanSent++;
     }
@@ -175,7 +175,7 @@
   // ------------------------------------------------------------ UI
   const box = document.createElement("div");
   box.id = "qxr-panel";
-  box.innerHTML = '<div id="qxr-head">📊 QX Recorder v2 <span id="qxr-tog">–</span></div>' +
+  box.innerHTML = '<div id="qxr-head">📊 QX Recorder v3 <span id="qxr-tog">–</span></div>' +
     '<div id="qxr-body"><div id="qxr-live"></div><div id="qxr-ctl"></div></div>';
   function mount() {
     if (!document.body) return setTimeout(mount, 300);
@@ -260,7 +260,7 @@
       if (cfg.onlySignals && !s1 && !s3 && !(a && a.strong)) continue;
       if (++shown > 40) break;
       const otc = isOtc(sym) ? ' <span class="otc">OTC</span>' : "";
-      let pred = `<small>গরম হচ্ছে (${contiguousTail(book.get(sym)).length}/60)</small>`, pats = "", votes = "";
+      let pred = `<small>গরম হচ্ছে (${contiguousTail(book.get(sym)).length}/${MODEL && MODEL.v === 2 ? 260 : 60})</small>`, pats = "", votes = "";
       if (a) {
         const prob = a.dir > 0 ? a.pUp : 1 - a.pUp;
         pred = `${a.dir > 0 ? '<span class="up">▲</span>' : '<span class="dn">▼</span>'} ${pct(prob)} <small class="lv${a.strong ? " strong" : ""}">${a.level}</small>`;
@@ -282,7 +282,8 @@
     box.querySelector("#qxr-ctl").innerHTML = `<div class="qxr-cfg">
         ন্যূনতম payout <input id="qxr-min" type="number" value="${cfg.minPayout}">%
         ম্যানুয়াল payout <input id="qxr-man" type="number" value="${cfg.manualPayout}" title="0 = ওয়েবসাইট থেকে পড়া">%
-        আত্মবিশ্বাস ≥ <input id="qxr-th" type="number" value="${cfg.thresholdPct}" title="|p−50%|; গবেষণা: 4 → ~54.5% নির্ভুল, ১–২% ক্যান্ডেলে">%<br>
+        সিগন্যাল লেভেল <select id="qxr-lv">${[["c2", "মাঝারি+ (সেরা ২%)"], ["c1", "শক্ত+ (সেরা ১%)"], ["c05", "খুব শক্ত (সেরা ০.৫%)"]]
+    .map(([k, t]) => `<option value="${k}"${cfg.minLevel === k ? " selected" : ""}>${t}</option>`).join("")}</select><br>
         <label><input id="qxr-scan" type="checkbox" ${cfg.scanAll ? "checked" : ""}>সব মার্কেট স্ক্যান</label>
         সর্বোচ্চ <input id="qxr-smax" type="number" value="${cfg.scanMax}">টা, payout ≥ <input id="qxr-smin" type="number" value="${cfg.scanMinPayout}">%<br>
         <label><input id="qxr-beep" type="checkbox" ${cfg.beep ? "checked" : ""}>শব্দ</label>
@@ -291,8 +292,9 @@
       </div>
       <div class="qxr-btns"><button id="qxr-csv">ক্যান্ডেল CSV</button><button id="qxr-sig">সিগন্যাল CSV</button>
       <button id="qxr-dbg">ডিবাগ</button><button id="qxr-reset">রিসেট</button></div>
-      <div class="qxr-warn">⚠️ শিক্ষা/ডেমো টুল — কোনো ট্রেড করে না। "পরের ক্যান্ডেল" গবেষণায় ~৫৪.৫% (আসল মার্কেট), payout ৮৬%-এ break-even ৫৩.৮%।
-      OTC-তে যাচাই হয়নি — নিচের পরিসংখ্যান ৩০০+ ট্রেড না হওয়া পর্যন্ত বিশ্বাস কোরো না।</div>`;
+      <div class="qxr-warn">⚠️ শিক্ষা/ডেমো টুল — কোনো ট্রেড করে না। "পরের ক্যান্ডেল" মডেল v3 (না-দেখা গোল্ড ২০২৪–২৫):
+      শক্ত ≈ ৫৬.৫%, খুব শক্ত ≈ ৫৮.৬% ঠিক — কিন্তু মাত্র ০.৩–০.৬% ক্যান্ডেলে। payout ৮৬%-এ break-even ৫৩.৮%, ৮০%-এ ৫৫.৬%।
+      OTC-তে যাচাই হয়নি — নিচের হিসাবে ৩০০+ ট্রেড না হওয়া পর্যন্ত বিশ্বাস কোরো না।</div>`;
     wire();
   }
 
@@ -301,7 +303,9 @@
       const el = box.querySelector(id);
       if (el) el.onchange = () => { cfg[key] = Math.min(hi, Math.max(lo, Number(el.value) || 0)); el.value = cfg[key]; save(); render(true); };
     };
-    num("#qxr-min", "minPayout", 0, 100); num("#qxr-man", "manualPayout", 0, 100); num("#qxr-th", "thresholdPct", 0, 25);
+    num("#qxr-min", "minPayout", 0, 100); num("#qxr-man", "manualPayout", 0, 100);
+    const lv = box.querySelector("#qxr-lv");
+    if (lv) lv.onchange = () => { if (["c2", "c1", "c05"].includes(lv.value)) cfg.minLevel = lv.value; save(); render(true); };
     num("#qxr-smax", "scanMax", 1, 60); num("#qxr-smin", "scanMinPayout", 0, 100);
     const chk = (id, key, confirmMsg) => {
       const el = box.querySelector(id);

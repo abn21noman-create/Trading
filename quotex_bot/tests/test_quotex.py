@@ -192,8 +192,9 @@ class TestExtensionParity(unittest.TestCase):
 
     def test_js_unit_and_end_to_end_simulation(self):
         """node unit টেস্ট + নকল Quotex পেজে পুরো extension (inject→core→model→content, স্ক্যানার সহ)।"""
-        for f in ("test_extension.js", "sim_content.js"):
-            r = subprocess.run([NODE, os.path.join(ROOT, "tests", f)], capture_output=True, text=True, timeout=300)
+        for f, env in (("test_extension.js", {}), ("sim_content.js", {}), ("sim_content.js", {"SIM_LOWLEVEL": "1"})):
+            r = subprocess.run([NODE, os.path.join(ROOT, "tests", f)], capture_output=True, text=True, timeout=300,
+                               env={**os.environ, **env})
             self.assertEqual(r.returncode, 0, f + "\n" + r.stdout[-2000:] + r.stderr[-2000:])
 
     def test_signals_match_python(self):
@@ -223,6 +224,29 @@ class TestExtensionParity(unittest.TestCase):
         L = Logit(); L.mu, L.sd, L.w, L.b = (np.array(m["mu"]), np.array(m["sd"]), np.array(m["w"]), m["b"])
         np.testing.assert_allclose(np.array(out["p"]), L.prob_up(np.column_stack([F[k] for k in FEATURES])),
                                    rtol=1e-9, atol=1e-12)
+
+    def test_features2_and_ensemble_match_python(self):
+        from qx.features import Logit
+        from qx.features2 import FEATURES2, compute as compute2
+        from qx.gbm_export import prob as gbm_prob
+        df = synth(900, seed=12)
+        rng = np.random.default_rng(5)
+        df["high"] = np.maximum(df.open, df.close) + rng.exponential(0.02, len(df))
+        df["low"] = np.minimum(df.open, df.close) - rng.exponential(0.02, len(df))
+        cs = [dict(t=int(t.timestamp()), o=o, h=h, l=l, c=c)
+              for t, o, h, l, c in zip(df.time, df.open, df.high, df.low, df.close)]
+        out = self._node("--features2", {"candles": cs})
+        F = compute2(df)
+        for k in FEATURES2:
+            np.testing.assert_allclose(np.array(out["F"][k], float)[200:], F[k][200:], rtol=1e-7, atol=1e-9, err_msg=k)
+        with open(os.path.join(ROOT, "research", "next_candle_model_v3.json")) as fh:
+            m = json.load(fh)["model"]
+        g, lm = m["members"]
+        L = Logit(); L.mu, L.sd, L.w, L.b = (np.array(lm["mu"]), np.array(lm["sd"]), np.array(lm["w"]), lm["b"])
+        pl = L.prob_up(np.column_stack([F[k] for k in lm["features"]]))
+        for i in range(200, len(df), 7):
+            p = (gbm_prob(g, {k: F[k][i] for k in FEATURES2}) + pl[i]) / 2
+            self.assertAlmostEqual(out["p"][i], p, places=6)
 
     def test_forward_matches_lab_next_open(self):
         df = synth(4000, seed=5)

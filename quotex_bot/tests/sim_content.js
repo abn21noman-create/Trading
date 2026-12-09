@@ -76,7 +76,12 @@ const ctx = vm.createContext({
 ctx.globalThis = ctx;
 // MAIN world আর isolated world একই নকল window শেয়ার করে (বাস্তবে postMessage দিয়ে যোগাযোগ)
 vm.runInContext(src("inject.js"), ctx);
-for (const f of ["core.js", "model.js", "content.js"]) vm.runInContext(src(f), ctx);
+for (const f of ["core.js", "model.js"]) vm.runInContext(src(f), ctx);
+if (process.env.SIM_LOWLEVEL) {               // ছোট লেভেল: সিগন্যাল/ফরওয়ার্ড-টেস্টের পুরো পথটা চালানোর জন্য
+  const L = win.QXModel.levels;
+  for (const k of Object.keys(L)) L[k] = L[k] / 6;
+}
+vm.runInContext(src("content.js"), ctx);
 win.QXCore = win.QXCore || ctx.QXCore;
 
 // ---------------------------------------------------------------- সিন্থেটিক বাজার
@@ -150,7 +155,12 @@ const MINUTES = 420;
   assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(html), "probability shown");
   assert.ok(html.includes("পরের ক্যান্ডেল · OTC"), "stats line");
   // ৩) ভার্চুয়াল ট্রেড: next1 আর rsibb দুটোই, স্ক্যান-অ্যাসেটেও
-  assert.ok((dbg.kinds["next1/otc"] || 0) > 5 && (dbg.kinds.next1 || 0) > 5, "next1 trades");
+  // র‍্যান্ডম-ওয়াক ডাটায় আসল মডেল প্রায় কখনো "শক্ত" হয় না (এটাই ঠিক) — তাই এখানে কম লেভেলের নকল মডেল
+  if (process.env.SIM_LOWLEVEL) {
+    assert.ok((dbg.kinds["next1/otc"] || 0) > 5 && (dbg.kinds.next1 || 0) > 5, "next1 trades");
+  } else {
+    assert.ok((dbg.kinds["rsibb/otc"] || 0) + (dbg.kinds.rsibb || 0) > 3, "rsibb trades");
+  }
   assert.ok((storage.qxr_done || []).some((t) => t.sym === SCAN_ONLY), "trades on scanned asset");
   for (const t of storage.qxr_done) {
     assert.ok([1, -1, 0].includes(t.res));

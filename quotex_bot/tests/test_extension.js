@@ -7,7 +7,7 @@ const vm = require("vm");
 const C = require(path.join(__dirname, "..", "extension", "core.js"));
 
 let passed = 0;
-const SIG_MODE = ["--signals", "--forward", "--features"].includes(process.argv[2]);
+const SIG_MODE = ["--signals", "--forward", "--features", "--features2"].includes(process.argv[2]);
 function test(name, fn) {
   if (SIG_MODE) return;
   try { fn(); passed++; console.log("ok  -", name); }
@@ -139,15 +139,16 @@ test("prefill returns only candles newer than the last known; analyze() works", 
   const mk = (k, px) => ({ t: base + 60 * k, o: px, h: px + 0.1, l: px - 0.1, c: px + (k % 3 === 0 ? 0.05 : -0.04) });
   const first = Array.from({ length: 120 }, (_, k) => mk(k, 100 + Math.sin(k / 5)));
   assert.deepStrictEqual(b.prefill("A", first), []);           // প্রথমবার: "নতুন" নয়
-  const more = Array.from({ length: 125 }, (_, k) => mk(k, 100 + Math.sin(k / 5)));
+  const more = Array.from({ length: 305 }, (_, k) => mk(k, 100 + Math.sin(k / 5) + (k % 7) * 0.01));
   const added = b.prefill("A", more);
-  assert.deepStrictEqual(added.map((x) => x.t), [120, 121, 122, 123, 124].map((k) => base + 60 * k));
+  assert.strictEqual(added.length, 185);
+  assert.strictEqual(added[0].t, base + 60 * 120);
   assert.strictEqual(b.prefill("A", more).length, 0);
   require(path.join(__dirname, "..", "extension", "model.js"));
   const a = C.analyze(b.get("A"), globalThis.QXModel);
   assert.ok(a && a.pUp > 0 && a.pUp < 1);
   assert.ok(["খুব শক্ত", "শক্ত", "মাঝারি", "দুর্বল"].includes(a.level));
-  assert.strictEqual(C.analyze(b.get("A").slice(0, 30), globalThis.QXModel), null);
+  assert.strictEqual(C.analyze(b.get("A").slice(0, 250), globalThis.QXModel), null); // v2: ২৬০ লাগে
 });
 
 test("ForwardTester: two kinds on same symbol, separate expiry", () => {
@@ -163,13 +164,32 @@ test("ForwardTester: two kinds on same symbol, separate expiry", () => {
   assert.strictEqual(r3[0].kind, "rsibb"); assert.strictEqual(r3[0].res, 1);
 });
 
+test("GBM tree evaluator == LightGBM (self-test rows from training)", () => {
+  const v3 = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "research", "next_candle_model_v3.json"), "utf8"));
+  const g = v3.model.members.find((m) => m.kind === "gbm");
+  for (const row of v3.selftest) {
+    const F = {};
+    g.features.forEach((k, j) => { F[k] = [row.x[j]]; });
+    const p = 1 / (1 + Math.exp(-C.gbmRaw(g, F, 0)));
+    assert.ok(Math.abs(p - row.p) < 1e-9, p + " vs " + row.p);
+  }
+  require(path.join(__dirname, "..", "extension", "model.js"));
+  assert.deepStrictEqual(globalThis.QXModel.levels, v3.model.levels);   // model.js আর গবেষণা ফাইল একই
+});
+
 // Python-এর সাথে মিল: stdin-এ {"close": [...]} দিলে signals প্রিন্ট করে (test_quotex.py ব্যবহার করে)
 if (process.argv[2] === "--features") {
   const inp = JSON.parse(fs.readFileSync(0, "utf8"));
   const F = C.computeFeatures(inp.candles);
+  const M = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "research", "next_candle_model.json"), "utf8"));
+  const p = inp.candles.map((_, i) => C.predictUp(M, F, i));
+  process.stdout.write(JSON.stringify({ F, p }));
+} else if (process.argv[2] === "--features2") {
+  const inp = JSON.parse(fs.readFileSync(0, "utf8"));
+  const F = C.computeFeatures2(inp.candles);
   require(path.join(__dirname, "..", "extension", "model.js"));
   const M = globalThis.QXModel;
-  const p = inp.candles.map((_, i) => C.predictUp(M, F, i));
+  const p = inp.candles.map((_, i) => (i < 200 ? 0.5 : C.predictUp(M, F, i)));
   process.stdout.write(JSON.stringify({ F, p }));
 } else if (process.argv[2] === "--forward") {
   // content.js-এর একই ক্রম: ক্যান্ডেল বন্ধ → আগে ফল মেলাও → তারপর সিগন্যাল → ভার্চুয়াল ট্রেড

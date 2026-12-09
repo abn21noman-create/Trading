@@ -105,6 +105,9 @@
       if (clist) {
         for (const c of clist) {
           if (Array.isArray(c) && c.length >= 5) h.candles.push({ t: +c[0], o: +c[1], c: +c[2], h: +c[3], l: +c[4] });
+          else if (c && typeof c === "object" && c.time != null && c.open != null) {
+            h.candles.push({ t: +c.time, o: +c.open, c: +c.close, h: +c.high, l: +c.low });
+          }
         }
       }
       if (Array.isArray(js.history)) {
@@ -407,7 +410,8 @@
 
   // ------------------------------------------------------------------ v2 ফিচার (qx/features2.py-এর হুবহু)
   const EXTRA = ["ret5", "ret15", "ret60", "pos30", "pos120", "vol_ratio", "ac30", "ac_x_ret1",
-    "col_sum5", "body1", "body2", "ema200_dist", "wick_bal3", "rng_trend"];
+    "col_sum5", "body1", "body2", "ema100_dist", "wick_bal3", "rng_trend"];
+  const WARM2 = 130; // qx/features2.py WARM
   const FEATURES2 = FEATURES.concat(EXTRA);
 
   function rsumExact(x, n) {
@@ -447,12 +451,12 @@
     const cs5 = rsumExact(col, 5);
     const bodyN = c.map((v, i) => (v - o[i]) / rng[i]);
     const b1 = roll(bodyN, 1), b2 = roll(bodyN, 2);
-    const e200 = ema(c, 200);
+    const e100 = ema(c, 100);
     const wb = rsumExact(c.map((v, i) => (Math.min(o[i], v) - l[i]) / rng[i] - (h[i] - Math.max(o[i], v)) / rng[i]), 3);
     const er5 = ema(rng, 5), er30 = ema(rng, 30);
     for (const k of EXTRA) F[k] = new Array(N).fill(0);
     for (let i = 0; i < N; i++) {
-      if (i < 200) { for (const k of FEATURES) F[k][i] = 0; continue; }
+      if (i < WARM2) { for (const k of FEATURES) F[k][i] = 0; continue; }
       F.ret5[i] = clip((c[i] - c5[i]) / atr[i], -10, 10);
       F.ret15[i] = clip((c[i] - c15[i]) / atr[i], -15, 15);
       F.ret60[i] = clip((c[i] - c60[i]) / atr[i], -25, 25);
@@ -464,7 +468,7 @@
       F.col_sum5[i] = cs5[i] / 5;
       F.body1[i] = b1[i];
       F.body2[i] = b2[i];
-      F.ema200_dist[i] = clip((c[i] - e200[i]) / atr[i], -20, 20);
+      F.ema100_dist[i] = clip((c[i] - e100[i]) / atr[i], -20, 20);
       F.wick_bal3[i] = wb[i] / 3;
       F.rng_trend[i] = clip(er5[i] / Math.max(er30[i], 1e-12), 0, 5);
     }
@@ -510,7 +514,7 @@
     const th = opts.threshold == null ? 0.04 : opts.threshold;
     const v2 = !!(model && model.v === 2);
     const win = candles.slice(v2 ? -600 : -300);
-    if (win.length < (v2 ? 260 : 60)) return null;
+    if (win.length < (v2 ? 150 : 60)) return null; // Quotex পেজ নিজেই ~২০০টা দেয়
     const F = v2 ? computeFeatures2(win) : computeFeatures(win);
     const i = win.length - 1;
     const patterns = [];

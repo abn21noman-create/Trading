@@ -160,7 +160,7 @@ const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আ�
     assert.ok(txt(midHtml).includes("গরম হচ্ছে 5/60") || txt(midHtml).includes("গরম হচ্ছে 4/60"), "warm-up before click");
     assert.ok(midHtml.includes("⛔"), "low payout marked");
     assert.strictEqual(sentToServer.length, 2, "one request per open asset");
-    assert.ok(sentToServer.every((t) => t.startsWith('42["history/load",') && t.includes('"offset":36000')));
+    assert.ok(sentToServer.every((t) => t.startsWith('42["history/load",') && t.includes('"offset":12000')));
     assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(html), "full analysis after history");
     assert.ok(!html.includes("দ্রুত"), "v3 model (not fast) after history");
     assert.ok(!html.includes("🔔"), "no banner when payout below minimum");

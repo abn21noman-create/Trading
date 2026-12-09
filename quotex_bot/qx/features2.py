@@ -1,6 +1,6 @@
 """
 "পরের ক্যান্ডেল" v2 ফিচার — v1 (qx/features.py-এর ২৪টা) + বহু-টাইমফ্রেম, ভোলাটিলিটি-রেজিম,
-লোকাল autocorrelation আর আগের ক্যান্ডেলগুলোর আকার। সবই ক্যান্ডেল t-র close-এ জানা তথ্য।
+লোকাল autocorrelation আর আগের ক্যান্ডেলগুলোর আকার। (v3.2: EMA200→EMA100, warm-up 200→130) সবই ক্যান্ডেল t-র close-এ জানা তথ্য।
 প্রতিটা হিসাব সহজ (EMA / rolling sum / max / min) যাতে extension-এর JS-এ হুবহু বানানো যায়।
 """
 import numpy as np
@@ -9,7 +9,8 @@ import pandas as pd
 from qx.features import FEATURES as V1, _ema, _ewm, _roll, compute as compute_v1
 
 EXTRA = ["ret5", "ret15", "ret60", "pos30", "pos120", "vol_ratio", "ac30", "ac_x_ret1",
-         "col_sum5", "body1", "body2", "ema200_dist", "wick_bal3", "rng_trend"]
+         "col_sum5", "body1", "body2", "ema100_dist", "wick_bal3", "rng_trend"]
+WARM = 130   # এর আগের ক্যান্ডেলে ফিচার 0 — Quotex পেজ নিজেই ~২০০ ক্যান্ডেল ইতিহাস দেয়, তাই ২০০-র কম রাখা হয়েছে
 TIME = ["hour_sin", "hour_cos"]
 FEATURES2 = V1 + EXTRA
 
@@ -49,7 +50,7 @@ def compute(df, with_time=False):
     body = (c - o) / rng
     F["body1"] = _roll(body, 1)
     F["body2"] = _roll(body, 2)
-    F["ema200_dist"] = np.clip((c - _ema(c, 200)) / atr, -20, 20)
+    F["ema100_dist"] = np.clip((c - _ema(c, 100)) / atr, -20, 20)
     up_w = (h - np.maximum(o, c)) / rng
     lo_w = (np.minimum(o, c) - l) / rng
     F["wick_bal3"] = _rsum(lo_w - up_w, 3) / 3
@@ -59,5 +60,5 @@ def compute(df, with_time=False):
         F["hour_sin"], F["hour_cos"] = np.sin(hr), np.cos(hr)
     for k in F:
         F[k] = np.asarray(F[k], dtype=float)
-        F[k][:200] = 0.0                       # v2 warm-up = 200 (ema200)
+        F[k][:WARM] = 0.0
     return F

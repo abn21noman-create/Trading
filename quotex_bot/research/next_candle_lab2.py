@@ -33,7 +33,7 @@ sys.path.insert(0, ROOT)
 from binary_lab import binom_p_one_sided, breakeven  # noqa: E402
 from fetch_m1 import FILES, load_gold_long, load_m1  # noqa: E402
 from qx.features import FEATURES as V1, next_candle_labels  # noqa: E402
-from qx.features2 import FEATURES2, TIME, compute  # noqa: E402
+from qx.features2 import FEATURES2, TIME, WARM, compute  # noqa: E402
 
 BE86, BE92 = breakeven(0.86), breakeven(0.92)
 COVERS = (0.0025, 0.005, 0.01, 0.02, 0.05)
@@ -49,7 +49,7 @@ def prep(df):
     F = compute(df, with_time=True)
     y, ok = next_candle_labels(df)
     ok &= (y != 0)
-    ok[:200] = False
+    ok[:WARM] = False
     X = np.column_stack([F[k] for k in ALL]).astype(np.float32)
     return X[ok], (y[ok] > 0).astype(np.int8), df["time"].values[ok]
 

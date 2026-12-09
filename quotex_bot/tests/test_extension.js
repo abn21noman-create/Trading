@@ -110,6 +110,26 @@ test("inject.js hooks only socket.io and forwards frames, WebSocket still works"
   assert.strictEqual(posted.length, 2);
 });
 
+test("inject.js observes only chart/history outgoing events (never auth), passes all through", () => {
+  const posted = [], wire = [];
+  class FakeWS {
+    constructor(url) { this.url = url; this.readyState = 1; }
+    addEventListener() {}
+    send(t) { wire.push(t); }
+  }
+  const win = { WebSocket: FakeWS, location: { origin: "o" }, postMessage: (m) => posted.push(m), addEventListener() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "inject.js"), "utf8"),
+    { window: win, TextDecoder, Blob: class {}, Reflect, Proxy });
+  const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
+  ws.send('42["authorization",{"session":"SECRET","isDemo":1}]');
+  ws.send('42["instruments/update",{"asset":"EURUSD_otc","period":60}]');
+  ws.send('42["orders/open",{"asset":"EURUSD_otc","amount":1}]');
+  assert.strictEqual(wire.length, 3);                       // সব আসলভাবে পাঠানো হয়েছে
+  assert.strictEqual(posted.length, 1);
+  assert.ok(posted[0].__qxr_out === 1 && posted[0].text.includes("instruments/update"));
+  assert.ok(!JSON.stringify(posted).includes("SECRET"));
+});
+
 test("inject.js command whitelist: only history/load can be sent", () => {
   const sent = [];
   class FakeWS {
@@ -148,7 +168,7 @@ test("prefill returns only candles newer than the last known; analyze() works", 
   const a = C.analyze(b.get("A"), globalThis.QXModel);
   assert.ok(a && a.pUp > 0 && a.pUp < 1);
   assert.ok(["খুব শক্ত", "শক্ত", "মাঝারি", "দুর্বল"].includes(a.level));
-  assert.strictEqual(C.analyze(b.get("A").slice(0, 250), globalThis.QXModel), null); // v2: ২৬০ লাগে
+  assert.strictEqual(C.analyze(b.get("A").slice(0, 140), globalThis.QXModel), null); // v2: ১৫০ লাগে
 });
 
 test("ForwardTester: two kinds on same symbol, separate expiry", () => {

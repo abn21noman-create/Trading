@@ -116,14 +116,11 @@ def main():
         oos_10mkt=B1, gold_2021_25=B2, patterns_10mkt=A1, patterns_gold=A2)
     with open(os.path.join(HERE, "next_candle_model.json"), "w") as f:
         json.dump(exp, f, indent=1, ensure_ascii=False)
-    # extension-এর জন্য (গবেষণার সারাংশ ছাড়া শুধু ওজন)
-    js = {k: exp[k] for k in ("features", "mu", "sd", "w", "b")}
-    js["threshold"] = 0.04
-    js["research_note"] = "trained on 10 markets 2023 M1 (first 60%); gold 2021-25 unseen: |p-0.5|>=0.04 → 54.5%"
-    with open(os.path.join(ROOT, "extension", "model.js"), "w") as f:
-        f.write("// স্বয়ংক্রিয়ভাবে তৈরি: python research/next_candle_lab.py — হাতে বদলাবে না\n")
-        f.write("(typeof window !== 'undefined' ? window : globalThis).QXModel = " + json.dumps(js) + ";\n")
-    print("\nমডেল লেখা হলো: research/next_candle_model.json + extension/model.js")
+    # extension/model.js-এ এটা "দ্রুত মডেল" (গরম হওয়ার সময়) হিসেবে যায়
+    if os.path.exists(os.path.join(HERE, "next_candle_model_v3.json")):
+        from build_model_js import build
+        build()
+    print("\nমডেল লেখা হলো: research/next_candle_model.json (+ extension/model.js-এর দ্রুত মডেল)")
 
 
 if __name__ == "__main__":

@@ -108,10 +108,8 @@ def main():
                best_iteration=int(g.b.best_iteration))
     with open(os.path.join(HERE, "next_candle_model_v3.json"), "w") as f:
         json.dump(out, f, separators=(",", ":"))
-    with open(os.path.join(ROOT, "extension", "model.js"), "w") as f:
-        f.write("// স্বয়ংক্রিয়ভাবে তৈরি: python research/next_candle_train_final.py — হাতে বদলাবে না\n")
-        f.write("(typeof window !== 'undefined' ? window : globalThis).QXModel = "
-                + json.dumps(model, separators=(",", ":")) + ";\n")
+    from build_model_js import build
+    build()
     log("লেখা হলো: next_candle_model_v3.json + extension/model.js", os.path.getsize(os.path.join(ROOT, "extension", "model.js")))
 
 

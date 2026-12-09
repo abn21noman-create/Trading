@@ -13,6 +13,7 @@
   "use strict";
   const C = window.QXCore;
   const MODEL = window.QXModel;
+  const FAST = window.QXModelFast; // গরম হওয়ার সময় (৬০–২৫৯ ক্যান্ডেল) v1 মডেল
   if (!C || window.__qxrContent) return;
   window.__qxrContent = true;
 
@@ -110,13 +111,18 @@
 
   function refreshAnalysis(sym) {
     const cs = contiguousTail(book.get(sym));
-    analysis[sym] = C.analyze(cs, MODEL, { minLevel: cfg.minLevel });
-    return analysis[sym];
+    let a = C.analyze(cs, MODEL, { minLevel: cfg.minLevel });
+    if (!a && FAST) {
+      a = C.analyze(cs, FAST, { minLevel: cfg.minLevel });
+      if (a) a.fast = true;
+    }
+    analysis[sym] = a;
+    return a;
   }
 
   function onCandle(sym, candle) {
     for (const t of fwd.onClosed(sym, candle)) {
-      const key = sym + "|" + t.kind;
+      const key = sym + "|" + (t.kind === "next1f" ? "next1" : t.kind);
       if (t.res !== null && lastSig[key] && lastSig[key].S === t.S) lastSig[key].result = t.res;
     }
     if (candle.t < nowS() - 150) return; // পুরোনো ব্যাকফিল ক্যান্ডেলে সিগন্যাল নয়
@@ -124,15 +130,19 @@
     if (!a || a.t !== candle.t) return;
     if (isOtc(sym) && !cfg.otcSignals) return;
     const p = payoutFor(sym);
-    if (p == null || p * 100 < cfg.minPayout) return;
+    if (p == null) return;
+    // ভার্চুয়াল হিসাব সব payout-এ রাখা হয় (নির্ভুলতা payout-এর ওপর নির্ভর করে না; লাভ/ক্ষতি আসল payout দিয়ে),
+    // কিন্তু ব্যানার/শব্দ শুধু payout ≥ ন্যূনতম হলে
+    const alert = p * 100 >= cfg.minPayout;
     let fired = false;
-    if (a.strong && fwd.add(sym, candle.t, a.dir, p, "next1", 1)) {
-      lastSig[sym + "|next1"] = { dir: a.dir, S: candle.t, payout: p, prob: a.dir > 0 ? a.pUp : 1 - a.pUp };
-      fired = true;
+    const kind = a.fast ? "next1f" : "next1";
+    if (a.strong && fwd.add(sym, candle.t, a.dir, p, kind, 1)) {
+      lastSig[sym + "|next1"] = { dir: a.dir, S: candle.t, payout: p, prob: a.dir > 0 ? a.pUp : 1 - a.pUp, alert, fast: !!a.fast };
+      fired = fired || alert;
     }
     if (a.rsibb && fwd.add(sym, candle.t, a.rsibb, p, "rsibb", 3)) {
-      lastSig[sym + "|rsibb"] = { dir: a.rsibb, S: candle.t, payout: p };
-      fired = true;
+      lastSig[sym + "|rsibb"] = { dir: a.rsibb, S: candle.t, payout: p, alert };
+      fired = fired || alert;
     }
     if (fired && cfg.beep) beep(a.dir > 0 ? 880 : 440);
   }
@@ -148,9 +158,19 @@
 
   // ------------------------------------------------------------ all-markets scanner (opt-in)
   let scanQueue = [];
+  const manualQueue = [];
+  function requestHistory(sym, n, big) {
+    const have = contiguousTail(book.get(sym)).length;
+    const t = Math.floor(n);
+    // offset = সেকেন্ড (pyquotex: period*200)। প্রথমবার ৬০০ ক্যান্ডেল, পরে শুধু শেষ ১০টা
+    const payload = { asset: sym, index: t * 100 + (scanSent % 100), time: t, offset: big || have < 300 ? 36000 : 600, period: 60 };
+    window.postMessage({ __qxr_cmd: 1, text: '42["history/load",' + JSON.stringify(payload) + "]" }, window.location.origin);
+    scanSent++;
+  }
   function scanTick() {
-    if (!cfg.scanAll) { scanQueue = []; return; }
     const n = nowS();
+    for (let k = 0; k < 2 && manualQueue.length; k++) requestHistory(manualQueue.shift(), n, true);
+    if (!cfg.scanAll) { scanQueue = []; return; }
     const minute = Math.floor(n / 60);
     if (n - minute * 60 >= 2 && minute !== lastScanMinute) {
       lastScanMinute = minute;
@@ -161,25 +181,20 @@
       scanQueue = syms.slice();
     }
     // প্রতি সেকেন্ডে ৩টা অনুরোধ (ধীরে, যাতে ওয়েবসাইটে চাপ না পড়ে)
-    for (let k = 0; k < 3 && scanQueue.length; k++) {
-      const sym = scanQueue.shift();
-      const have = contiguousTail(book.get(sym)).length;
-      const t = Math.floor(n);
-      // offset = সেকেন্ড (pyquotex: period*200)। প্রথমবার ৬০০ ক্যান্ডেল, পরে শুধু শেষ ১০টা
-      const payload = { asset: sym, index: t * 100 + (scanSent % 100), time: t, offset: have >= 300 ? 600 : 36000, period: 60 };
-      window.postMessage({ __qxr_cmd: 1, text: '42["history/load",' + JSON.stringify(payload) + "]" }, window.location.origin);
-      scanSent++;
-    }
+    for (let k = 0; k < 3 && scanQueue.length; k++) requestHistory(scanQueue.shift(), n, false);
   }
 
   // ------------------------------------------------------------ UI
   const box = document.createElement("div");
   box.id = "qxr-panel";
-  box.innerHTML = '<div id="qxr-head">📊 QX Recorder v3 <span id="qxr-tog">–</span></div>' +
+  box.innerHTML = '<div id="qxr-head">📊 QX Recorder v3.1 <span id="qxr-tog">–</span></div>' +
     '<div id="qxr-body"><div id="qxr-live"></div><div id="qxr-ctl"></div></div>';
   function mount() {
     if (!document.body) return setTimeout(mount, 300);
     document.body.appendChild(box);
+    if (cfg.pos && cfg.pos.left) {
+      box.style.left = cfg.pos.left; box.style.top = cfg.pos.top; box.style.right = "auto";
+    }
     box.querySelector("#qxr-tog").onclick = () => { cfg.collapsed = !cfg.collapsed; save(); render(true); };
     makeDraggable(box, box.querySelector("#qxr-head"));
     renderCtl();
@@ -197,7 +212,10 @@
       if (!on) return;
       el.style.left = ox + e.clientX - sx + "px"; el.style.top = oy + e.clientY - sy + "px"; el.style.right = "auto";
     });
-    window.addEventListener("mouseup", () => { on = false; });
+    window.addEventListener("mouseup", () => {
+      if (on && el.style.left) { cfg.pos = { left: el.style.left, top: el.style.top }; save(); }
+      on = false;
+    });
   }
 
   const pct = (x) => (isFinite(x) ? (x * 100).toFixed(1) + "%" : "–");
@@ -216,6 +234,7 @@
     if (!ls) return "";
     const entryAt = ls.S + 60, expAt = ls.S + 60 * (expiry + 1);
     if (ls.result === undefined && n < expAt + 10) {
+      if (!ls.alert) return `<span class="virt" title="payout কম — শুধু ভার্চুয়াল হিসাবের জন্য">${ls.dir > 0 ? "▲" : "▼"} ভার্চুয়াল</span>`;
       return `${arrow(ls.dir)}` + (n < entryAt + 8 ? " <b class='now'>এখন!</b>" : ` <small>${Math.max(0, Math.round(expAt - n))}s</small>`);
     }
     if (ls.result !== undefined && n < expAt + 120) {
@@ -237,12 +256,12 @@
     const live = Date.now() - lastTickWall < 10000;
     const secLeft = 60 - Math.floor(n % 60);
     let html = `<div class="qxr-status ${live ? "ok" : "bad"}">${live ? "● লাইভ" : "○ ডাটা নেই — চার্ট খোলা? রিফ্রেশ দাও"}` +
-      ` | ফ্রেম ${frames} | tick ${tickCount}` + (cfg.scanAll ? ` | স্ক্যান অনুরোধ ${scanSent}, ইতিহাস ${histFrames}` : "") +
+      ` | ফ্রেম ${frames} | tick ${tickCount}` + ` | ইতিহাস ${histFrames}` + (scanSent ? ` (অনুরোধ ${scanSent})` : "") +
       ` | পরের ক্যান্ডেল ${secLeft}s</div>`;
 
     // সক্রিয় "পরের ক্যান্ডেল" সিগন্যাল ব্যানার
     const act = Object.keys(lastSig).filter((k) => k.endsWith("|next1")).map((k) => [k.split("|")[0], lastSig[k]])
-      .filter(([, s]) => s.result === undefined && n < s.S + 60 + 8).sort((a, b) => b[1].prob - a[1].prob);
+      .filter(([, s]) => s.alert && s.result === undefined && n < s.S + 60 + 8).sort((a, b) => b[1].prob - a[1].prob);
     if (act.length) {
       html += act.slice(0, 3).map(([sym, s]) => `<div class="qxr-banner ${s.dir > 0 ? "bup" : "bdn"}">🔔 ${esc(sym)} ${arrow(s.dir)}` +
         ` — পরের ক্যান্ডেল (১ মিনিট), মডেল-সম্ভাবনা ${pct(s.prob)}, payout ${Math.round(s.payout * 100)}%</div>`).join("");
@@ -260,19 +279,25 @@
       if (cfg.onlySignals && !s1 && !s3 && !(a && a.strong)) continue;
       if (++shown > 40) break;
       const otc = isOtc(sym) ? ' <span class="otc">OTC</span>' : "";
-      let pred = `<small>গরম হচ্ছে (${contiguousTail(book.get(sym)).length}/${MODEL && MODEL.v === 2 ? 260 : 60})</small>`, pats = "", votes = "";
+      const have = contiguousTail(book.get(sym)).length;
+      let pred = `<small>গরম হচ্ছে ${have}/60 (~${Math.max(1, 60 - have)} মিনিট, বা 📥)</small>`, pats = "", votes = "";
       if (a) {
         const prob = a.dir > 0 ? a.pUp : 1 - a.pUp;
-        pred = `${a.dir > 0 ? '<span class="up">▲</span>' : '<span class="dn">▼</span>'} ${pct(prob)} <small class="lv${a.strong ? " strong" : ""}">${a.level}</small>`;
+        pred = `${a.dir > 0 ? '<span class="up">▲</span>' : '<span class="dn">▼</span>'} ${pct(prob)} <small class="lv${a.strong ? " strong" : ""}">${a.level}</small>` +
+          (a.fast ? ` <small class="fast" title="পূর্ণ v3 মডেলের জন্য ২৬০ ক্যান্ডেল লাগে; ততক্ষণ দ্রুত v1 মডেল">দ্রুত ${have}/260</small>` : "");
         pats = a.patterns.map((x) => `<span class="${x.dir > 0 ? "up" : "dn"}">${esc(x.name)}</span>`).join(", ") || "<small>—</small>";
         votes = ["RSI", "BB", "EMA", "Stoch", "MACD"].map((k) => vote(a.votes[k])).join(" ");
       }
-      html += `<tr><td>${esc(sym)}${otc}</td><td>${p == null ? "?" : Math.round(p * 100) + "%"}</td><td>${pred}</td>` +
+      const low = p != null && p * 100 < cfg.minPayout;
+      const payCell = p == null ? "?" : `<span class="${low ? "low" : ""}" title="${low ? "ন্যূনতম payout-এর নিচে: সিগন্যাল শুধু ভার্চুয়াল হিসাবে, শব্দ/ব্যানার নেই" : ""}">${Math.round(p * 100)}%${low ? " ⛔" : ""}</span>`;
+      html += `<tr><td>${esc(sym)}${otc}</td><td>${payCell}</td><td>${pred}</td>` +
         `<td class="pats">${pats}</td><td>${votes}</td><td>${s1}</td><td>${s3}</td></tr>`;
     }
     html += "</table>";
     html += statLine("পরের ক্যান্ডেল · আসল মার্কেট", fwd.stats((t) => t.kind === "next1" && !t.otc));
     html += statLine("পরের ক্যান্ডেল · OTC (যাচাইহীন)", fwd.stats((t) => t.kind === "next1" && t.otc));
+    const fs_ = fwd.stats((t) => t.kind === "next1f");
+    if (fs_.n) html += statLine("দ্রুত মডেল (গরম হওয়ার সময়)", fs_);
     html += statLine("৩মি RSI+BB · আসল", fwd.stats((t) => t.kind === "rsibb" && !t.otc));
     html += statLine("৩মি RSI+BB · OTC", fwd.stats((t) => t.kind === "rsibb" && t.otc));
     box.querySelector("#qxr-live").innerHTML = html;
@@ -290,7 +315,7 @@
         <label><input id="qxr-otc" type="checkbox" ${cfg.otcSignals ? "checked" : ""}>OTC সিগন্যাল</label>
         <label><input id="qxr-only" type="checkbox" ${cfg.onlySignals ? "checked" : ""}>শুধু সিগন্যাল-ওয়ালা সারি</label>
       </div>
-      <div class="qxr-btns"><button id="qxr-csv">ক্যান্ডেল CSV</button><button id="qxr-sig">সিগন্যাল CSV</button>
+      <div class="qxr-btns"><button id="qxr-hist" title="খোলা অ্যাসেটগুলোর শেষ ৬০০ ক্যান্ডেল একবার আনে — সাথে সাথে বিশ্লেষণ শুরু">📥 ইতিহাস আনো</button><button id="qxr-csv">ক্যান্ডেল CSV</button><button id="qxr-sig">সিগন্যাল CSV</button>
       <button id="qxr-dbg">ডিবাগ</button><button id="qxr-reset">রিসেট</button></div>
       <div class="qxr-warn">⚠️ শিক্ষা/ডেমো টুল — কোনো ট্রেড করে না। "পরের ক্যান্ডেল" মডেল v3 (না-দেখা গোল্ড ২০২৪–২৫):
       শক্ত ≈ ৫৬.৫%, খুব শক্ত ≈ ৫৮.৬% ঠিক — কিন্তু মাত্র ০.৩–০.৬% ক্যান্ডেলে। payout ৮৬%-এ break-even ৫৩.৮%, ৮০%-এ ৫৫.৬%।
@@ -318,6 +343,13 @@
     chk("#qxr-scan", "scanAll", "সব মার্কেট স্ক্যান: প্রতি মিনিটে খোলা অ্যাসেটগুলোর ক্যান্ডেল-ইতিহাস ওয়েবসাইটের কাছে চাওয়া হবে " +
       "(চার্টে অ্যাসেট বদলালে ওয়েবসাইট নিজেও এটাই চায়)। কোনো ট্রেড/অর্ডার পাঠানো হয় না। তবু Quotex এটাকে অস্বাভাবিক " +
       "কার্যকলাপ ভাবতে পারে — শুধু ডেমো অ্যাকাউন্টে চালাও। চালু করবে?");
+    box.querySelector("#qxr-hist").onclick = () => {
+      if (!cfg.histOk && !confirm("খোলা অ্যাসেটগুলোর শেষ ৬০০টা ক্যান্ডেল ওয়েবসাইটের কাছে একবার চাওয়া হবে " +
+        "(চার্টে অ্যাসেট বদলালে ওয়েবসাইট নিজেও এটাই চায়)। কোনো ট্রেড/অর্ডার পাঠানো হয় না। শুধু ডেমোতে ব্যবহার করো। চালাবে?")) return;
+      cfg.histOk = true; save();
+      const syms = Array.from(new Set(Object.keys(lastPrice).concat(Object.keys(analysis))));
+      for (const sym of syms) if (!manualQueue.includes(sym)) manualQueue.push(sym);
+    };
     box.querySelector("#qxr-csv").onclick = () => download("qx_candles.csv", C.toCSV(book));
     box.querySelector("#qxr-sig").onclick = () => {
       const rows = ["signal_candle_utc,symbol,kind,expiry_min,direction,payout,entry,result"].concat(fwd.done.map((t) =>

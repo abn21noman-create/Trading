@@ -61,7 +61,9 @@ class FakeWS {
 }
 win.WebSocket = FakeWS;
 
-const storage = { qxr_cfg: { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, thresholdPct: 2 } };
+const HISTBTN = !!process.env.SIM_HISTBTN;   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
+const storage = { qxr_cfg: HISTBTN ? { scanAll: false, minPayout: 95 }
+  : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85 } };
 const chrome = { storage: { local: {
   get: () => Promise.resolve(JSON.parse(JSON.stringify(storage))),
   set: (o) => { Object.assign(storage, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
@@ -91,8 +93,8 @@ const gauss = () => { let u = 0; for (let k = 0; k < 6; k++) u += R(); return u 
 const ASSETS = { EURUSD_otc: 1.08, AUDCAD: 0.9, GBPJPY_otc: 190 };      // প্রথম দুটো চার্টে খোলা (tick আসে)
 const SCAN_ONLY = "GBPJPY_otc";                                          // এটা শুধু "সব মার্কেট স্ক্যান"-এ আসে
 const price = Object.assign({}, ASSETS);
-const minuteBars = { [SCAN_ONLY]: [] };
-let curBar = null;
+const minuteBars = {};
+const curBar = {};
 
 function instrumentsFrame() {
   const mk = (sym, pay, open) => { const a = new Array(30).fill(0); a[1] = sym; a[2] = sym; a[5] = pay; a[14] = open; a[18] = pay; a[21] = pay; return a; };
@@ -111,23 +113,31 @@ function onServerRequest(text) {
 }
 
 // ---------------------------------------------------------------- চালাও
-const MINUTES = 420;
+const MINUTES = HISTBTN ? 40 : 420;
+const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
 (async () => {
   await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
   const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
   ws.emit('451-["instruments/list",{"_placeholder":true,"num":0}]');
   ws.emit(instrumentsFrame());
-  for (let s = 0; s < MINUTES * 60; s++) {
+  let midHtml = "";
+  for (let s = -PRE * 60; s < MINUTES * 60; s++) {
     simMs += 1000;
     const ts = simMs / 1000;
     for (const sym of Object.keys(price)) {
       const mr = sym === "AUDCAD" ? 0.0005 : 0.0;               // একটায় হালকা mean-reversion
       price[sym] *= 1 + 0.00012 * gauss() - mr * (price[sym] / ASSETS[sym] - 1);
     }
-    // স্ক্যান-অ্যাসেটের ১-মিনিট বার "সার্ভারে" জমে
-    const b = Math.floor(ts / 60) * 60, px = price[SCAN_ONLY];
-    if (!curBar || curBar.t !== b) { if (curBar) minuteBars[SCAN_ONLY].push(curBar); curBar = { t: b, o: px, h: px, l: px, c: px }; }
-    else { curBar.h = Math.max(curBar.h, px); curBar.l = Math.min(curBar.l, px); curBar.c = px; }
+    // সব অ্যাসেটের ১-মিনিট বার "সার্ভারে" জমে
+    const b = Math.floor(ts / 60) * 60;
+    for (const sym of Object.keys(price)) {
+      const px = price[sym], cb = curBar[sym], arr = minuteBars[sym] || (minuteBars[sym] = []);
+      if (!cb || cb.t !== b) { if (cb) arr.push(cb); curBar[sym] = { t: b, o: px, h: px, l: px, c: px }; }
+      else { cb.h = Math.max(cb.h, px); cb.l = Math.min(cb.l, px); cb.c = px; }
+    }
+    if (s < 0) continue;                        // extension চালুর আগের সময়
+    if (HISTBTN && s === 5 * 60) midHtml = box.q("#qxr-live").innerHTML;
+    if (HISTBTN && s === 6 * 60) box.q("#qxr-hist").onclick();   // ব্যবহারকারী বাটন চাপল
     ws.emit("\u0004" + JSON.stringify([["EURUSD_otc", ts + 0.1, +price.EURUSD_otc.toFixed(5), 0], ["AUDCAD", ts + 0.2, +price.AUDCAD.toFixed(5), 1]]));
     pump();
     for (const t of timeouts.splice(0)) { if (t.at <= simMs + 1000) t.f(); else timeouts.push(t); }
@@ -145,6 +155,19 @@ const MINUTES = 420;
   };
   console.log(JSON.stringify(dbg)); if (process.env.SIMDBG) console.log(html.replace(/<[^>]+>/g, " ").slice(0, 3000));
 
+  if (HISTBTN) {
+    const txt = (h) => h.replace(/<[^>]+>/g, " ");
+    assert.ok(txt(midHtml).includes("গরম হচ্ছে 5/60") || txt(midHtml).includes("গরম হচ্ছে 4/60"), "warm-up before click");
+    assert.ok(midHtml.includes("⛔"), "low payout marked");
+    assert.strictEqual(sentToServer.length, 2, "one request per open asset");
+    assert.ok(sentToServer.every((t) => t.startsWith('42["history/load",') && t.includes('"offset":36000')));
+    assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(html), "full analysis after history");
+    assert.ok(!html.includes("দ্রুত"), "v3 model (not fast) after history");
+    assert.ok(!html.includes("🔔"), "no banner when payout below minimum");
+    for (const t of storage.qxr_done || []) assert.ok(t.payout < 0.95);  // ভার্চুয়াল হিসাব তবু চলছে
+    console.log("sim ok (history button)");
+    return;
+  }
   // ১) স্ক্যানার: শুধু history/load পাঠিয়েছে, বন্ধ অ্যাসেট চায়নি
   assert.ok(sentToServer.length > MINUTES * 2, "scanner requests");
   assert.ok(sentToServer.every((t) => t.startsWith('42["history/load",')));
@@ -164,7 +187,7 @@ const MINUTES = 420;
   assert.ok((storage.qxr_done || []).some((t) => t.sym === SCAN_ONLY), "trades on scanned asset");
   for (const t of storage.qxr_done) {
     assert.ok([1, -1, 0].includes(t.res));
-    assert.strictEqual(t.expiry, t.kind === "next1" ? 1 : 3);
+    assert.strictEqual(t.expiry, t.kind.startsWith("next1") ? 1 : 3);
   }
   console.log("sim ok");
 })().catch((e) => { console.error(e); process.exit(1); });

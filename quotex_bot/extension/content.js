@@ -1,5 +1,5 @@
 /*
- * QX Recorder v3.5 — content script (isolated world)
+ * QX Recorder v3.6 — content script (isolated world)
  *
  * inject.js → ফ্রেম → core.js: tick/candle/payout → প্রতিটা অ্যাসেটে পূর্ণ বিশ্লেষণ
  *   (১০টা ক্যান্ডেল প্যাটার্ন + RSI/BB/EMA/Stoch/MACD + গবেষণা-মডেল) → "পরের ক্যান্ডেল" prediction
@@ -18,9 +18,10 @@
   window.__qxrContent = true;
 
   const DEFAULTS = {
-    minPayout: 90, manualPayout: 0, minLevel: "c1", beep: true, otcSignals: true,
+    minPayout: 80, manualPayout: 0, minLevel: "c1", beep: true, otcSignals: true,
     scanAll: false, scanMax: 25, scanMinPayout: 80, collapsed: false, onlySignals: false,
     tab: "sig", mini: false, voice: false, histOk: false, deepHist: true, deepMax: 3000,
+    bridge: false, bridgeCode: "", device: "",
   };
   let cfg = Object.assign({}, DEFAULTS);
   const book = new C.CandleBook(3000);
@@ -34,7 +35,12 @@
   const deep = {};                       // sym -> {reqAt, lastOldest, stalls, start}
   // 🧪 স্ব-পরীক্ষা: জমা প্রতিটা ক্যান্ডেলে "মডেল তখন কী বলত, আর পরের ক্যান্ডেলে কী হলো"
   const newAgg = () => ({ all: [0, 0], c5: [0, 0], c2: [0, 0], c1: [0, 0], c05: [0, 0] });
-  let evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, rows: [] };
+  const newBand = () => ({ p90: newAgg(), p80: newAgg(), plow: newAgg(), pna: newAgg() });
+  let evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, band: newBand(), rows: [] };
+  // 🛰 লাইভ ব্রিজ: বন্ধ ক্যান্ডেল + স্ট্যাটাস ব্যবহারকারীর নিজের Supabase-এ (background.js হয়ে)
+  const bridgeSent = {};                 // sym -> Set(t)
+  const bridgeEvents = [];
+  const bridge = { busy: false, sent: 0, lastOk: 0, lastErr: "", lastTry: 0, lastStatus: 0 };
   const SENSITIVE = /email|token|session|ssid|password|auth|balance|profile|name|phone|uid|user|deal|order/i;
   const redact = (t) => t.slice(0, 400).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>");
 
@@ -48,9 +54,14 @@
     return store.get(["qxr_cfg", "qxr_candles", "qxr_done", "qxr_eval"]).then((s) => {
       if (s.qxr_eval && s.qxr_eval.agg) {
         evalSt.agg = s.qxr_eval.agg; evalSt.rows = s.qxr_eval.rows || [];
+        if (s.qxr_eval.band) evalSt.band = s.qxr_eval.band;
         for (const k of Object.keys(s.qxr_eval.done || {})) evalSt.done[k] = new Set(s.qxr_eval.done[k]);
       }
       if (s.qxr_cfg) cfg = Object.assign({}, DEFAULTS, s.qxr_cfg);
+      if (!/^[a-z0-9]{16}$/.test(cfg.device || "")) {
+        const a = "abcdefghijklmnopqrstuvwxyz0123456789";
+        cfg.device = Array.from({ length: 16 }, () => a[Math.floor(Math.random() * 36)]).join("");
+      }
       if (!cfg.v34) {
         // v3.4: লাইভ ডাটা দেখাল Quotex শুধু খোলা চার্টের history/load-এর উত্তর দেয় → সব-মার্কেট স্ক্যান অপচয়।
         // আগে স্ক্যানে সম্মতি দিয়ে থাকলে সেটা "খোলা চার্টের ফাঁক ভরা"-র সম্মতি হিসেবে ধরা হয়।
@@ -71,7 +82,7 @@
     const done = {};
     for (const k of Object.keys(evalSt.done)) if (cs[k]) done[k] = Array.from(evalSt.done[k]).slice(-4000);
     store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-8000),
-      qxr_eval: { agg: evalSt.agg, rows: evalSt.rows.slice(-10000), done } }).catch(() => {});
+      qxr_eval: { agg: evalSt.agg, band: evalSt.band, rows: evalSt.rows.slice(-10000), done } }).catch(() => {});
   }
 
   // ------------------------------------------------------------ frames
@@ -169,6 +180,7 @@
     for (const [sym, c] of book.closeStale(nowS())) onCandle(sym, c);
     scanTick();
     evalTick();
+    bridgeTick();
     render();
   }, 1000);
   setInterval(save, 30000);
@@ -198,6 +210,7 @@
 
   function onCandle(sym, candle) {
     for (const t of fwd.onClosed(sym, candle)) {
+      if (t.res !== null && cfg.bridge && bridgeEvents.length < 200) bridgeEvents.push(["signal", Object.assign({}, t)]);
       const key = sym + "|" + (t.kind === "next1f" ? "next1" : t.kind);
       if (t.res !== null && lastSig[key] && lastSig[key].S === t.S) lastSig[key].result = t.res;
     }
@@ -294,16 +307,74 @@
           const a = C.analyze(cs.slice(Math.max(start, j - 599), j + 1), MODEL, {});
           if (!a) continue;
           const hit = (nx.c > nx.o) === (a.dir > 0) ? 1 : 0;
-          const g = evalSt.agg[isOtc(sym) ? "otc" : "real"];
-          g.all[0]++; g.all[1] += hit;
-          for (const k of ["c5", "c2", "c1", "c05"]) if (a.conf >= L[k]) { g[k][0]++; g[k][1] += hit; }
-          evalSt.rows.push([sym, cs[j].t, a.dir, +a.conf.toFixed(4), hit]);
+          const pay = payoutFor(sym);
+          const bk = pay == null ? "pna" : pay >= 0.895 ? "p90" : pay >= 0.795 ? "p80" : "plow";
+          for (const g of [evalSt.agg[isOtc(sym) ? "otc" : "real"], evalSt.band[bk]]) {
+            g.all[0]++; g.all[1] += hit;
+            for (const k of ["c5", "c2", "c1", "c05"]) if (a.conf >= L[k]) { g[k][0]++; g[k][1] += hit; }
+          }
+          evalSt.rows.push([sym, cs[j].t, a.dir, +a.conf.toFixed(4), hit, pay == null ? "" : pay]);
           if (evalSt.rows.length > 12000) evalSt.rows.splice(0, 2000);
           if (Date.now() - t0 > 40) return;
         }
         start = i;
       }
     }
+  }
+
+  /** 🛰 প্রতি ১৫ সেকেন্ডে: এখনো না-পাঠানো বন্ধ ক্যান্ডেল (সর্বোচ্চ ১৫০০টা); প্রতি ৬০ সেকেন্ডে স্ট্যাটাস */
+  function bridgeSend(fn, body) {
+    return new Promise((res) => {
+      try {
+        if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) return res({ ok: false, err: "runtime নেই" });
+        chrome.runtime.sendMessage({ type: "qxr_bridge", code: cfg.bridgeCode, fn, body }, (r) => {
+          const le = chrome.runtime.lastError;
+          res(r || { ok: false, err: (le && le.message) || "উত্তর নেই" });
+        });
+      } catch (e) { res({ ok: false, err: String(e).slice(0, 120) }); }
+    });
+  }
+  function statusPayload() {
+    const act = activeSym(), a = act && analysis[act];
+    const top = Object.keys(payouts).filter((s) => openFlag[s] !== false).sort((x, y) => payouts[y] - payouts[x]).slice(0, 20);
+    return { v: "3.6", at: Math.floor(nowS()), active: act, live: act && book.live[act] ? book.live[act] : null,
+      pred: a ? { pUp: +a.pUp.toFixed(4), level: a.level, fast: !!a.fast, t: a.t } : null,
+      payouts: Object.fromEntries(top.map((s) => [s, payouts[s]])), selftest: evalSt.agg, band: evalSt.band,
+      frames, tickCount, histFrames, deepReq, minPayout: cfg.minPayout, minLevel: cfg.minLevel,
+      candles: Object.fromEntries(Object.keys(book.closed).map((k) => [k, book.closed[k].length])) };
+  }
+  async function bridgeTick() {
+    if (!cfg.bridge || !cfg.bridgeCode || bridge.busy || Date.now() - bridge.lastTry < 15000) return;
+    bridge.busy = true; bridge.lastTry = Date.now();
+    try {
+      const rows = [], marks = [];
+      for (const sym of Object.keys(book.closed)) {
+        const sent = bridgeSent[sym] || (bridgeSent[sym] = new Set());
+        const p = payoutFor(sym);
+        for (const c of book.closed[sym]) {
+          if (sent.has(c.t)) continue;
+          rows.push({ s: sym, t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, n: c.n | 0, p: p == null ? "" : p });
+          marks.push([sent, c.t]);
+          if (rows.length >= 1500) break;
+        }
+        if (rows.length >= 1500) break;
+      }
+      if (rows.length) {
+        const r = await bridgeSend("qx_candles", { p_device: cfg.device, p_rows: rows });
+        if (r.ok) { for (const [s, t] of marks) s.add(t); bridge.sent += rows.length; bridge.lastOk = Date.now(); bridge.lastErr = ""; }
+        else { bridge.lastErr = r.err || "ত্রুটি"; return; }
+      }
+      if (Date.now() - bridge.lastStatus > 60000) {
+        bridge.lastStatus = Date.now();
+        bridgeEvents.push(["status", statusPayload()]);
+      }
+      while (bridgeEvents.length) {
+        const [kind, data] = bridgeEvents[0];
+        const r = await bridgeSend("qx_event", { p_device: cfg.device, p_kind: kind, p_data: data });
+        if (!r.ok) { bridge.lastErr = r.err || "ত্রুটি"; break; }
+        bridgeEvents.shift(); bridge.lastOk = Date.now(); bridge.lastErr = "";
+      }
+    } finally { bridge.busy = false; }
   }
 
   function scanTick() {
@@ -334,7 +405,7 @@
   const box = document.createElement("div");
   box.id = "qxr-panel";
   box.innerHTML =
-    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.5</small><span id="qxr-dot" class="dot"></span>' +
+    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.6</small><span id="qxr-dot" class="dot"></span><span id="qxr-br" class="br"></span>' +
     '<span id="qxr-timer" class="pill">--s</span><span class="sp"></span>' +
     '<span id="qxr-mini" class="hbtn" title="ছোট/বড় ভিউ">◱</span><span id="qxr-tog" class="hbtn" title="লুকাও/দেখাও">–</span></div>' +
     '<div id="qxr-prog"><i></i></div>' +
@@ -586,7 +657,20 @@
           `<td class="mut">${n ? pct(lo) + "–" + pct(hi) : ""}</td><td>${verdict}</td></tr>`;
       }
     }
-    h += "</table>" +
+    h += "</table>";
+    const bands = [["p90", "payout ৯০%+", 0.92], ["p80", "payout ৮০–৮৯%", 0.85], ["plow", "payout ৮০%-এর নিচে", 0.75], ["pna", "payout অজানা", null]];
+    if (bands.some(([k]) => evalSt.band[k].all[0])) {
+      h += '<div class="row" style="margin-top:6px"><b>💰 payout অনুযায়ী</b><span class="mut small">কম payout-এর অ্যাসেট কি বেশি নির্ভুল?</span></div>' +
+        '<table class="qxr-tab ev"><tr><th>দল</th><th>ক্যান্ডেল · সঠিক</th><th>হালকা+</th><th>শক্ত+</th><th>BE</th></tr>';
+      const cell = (x) => (x[0] ? `${x[0]} · ${pct(x[1] / x[0])}` : '<span class="mut">—</span>');
+      for (const [k, label, pay] of bands) {
+        const g = evalSt.band[k];
+        if (!g.all[0]) continue;
+        h += `<tr><td>${label}</td><td>${cell(g.all)}</td><td>${cell(g.c5)}</td><td>${cell(g.c1)}</td><td class="mut">${pay ? pct(1 / (1 + pay)) : "—"}</td></tr>`;
+      }
+      h += '</table><div class="mut small">payout ধরা হয়েছে পরীক্ষার সময়ের (বর্তমান) payout। BE = ওই দলের সাধারণ payout-এ break-even। কম payout মানে বেশি নির্ভুল হতে হয় — তাই কম payout তখনই ভালো, যদি সেখানে নির্ভুলতা BE-এর চেয়ে বেশি বাড়ে।</div>';
+    }
+    h +=
       `<div class="mut small">প্রতিটা জমা ক্যান্ডেলে দেখা হয়: শুধু ওই সময় পর্যন্ত ডাটা দিয়ে মডেল কী বলত, আর পরের ক্যান্ডেলে আসলে কী হলো। এটা আসল ট্রেড নয়, কিন্তু প্রতিটা ট্যাব-ক্লিকে শত শত পরীক্ষা হয়। ` +
       `"শক্ত+" লেভেলে ৩০০+ নমুনা না জমা পর্যন্ত কোনো সিদ্ধান্ত নিয়ো না।${deepReq ? ` · 📚 গভীর ইতিহাসের অনুরোধ ${deepReq}` : ""}</div></div>`;
     return h;
@@ -633,6 +717,13 @@
     box.querySelector("#qxr-dot").className = "dot " + (live ? "ok" : "bad");
     box.querySelector("#qxr-dot").title = live ? "লাইভ ডাটা আসছে" : "ডাটা নেই — চার্ট খোলা? রিফ্রেশ দাও";
     box.querySelector("#qxr-timer").textContent = "⏱ " + (60 - sec) + "s";
+    const br = box.querySelector("#qxr-br");
+    if (br) {
+      const okRecent = cfg.bridge && bridge.lastOk && Date.now() - bridge.lastOk < 90000 && !bridge.lastErr;
+      br.textContent = cfg.bridge ? "🛰" : "";
+      br.className = "br " + (okRecent ? "ok" : cfg.bridge ? "bad" : "");
+      br.title = cfg.bridge ? (bridge.lastErr ? "ব্রিজ ত্রুটি: " + bridge.lastErr : `লাইভ ব্রিজ: ${bridge.sent} ক্যান্ডেল পাঠানো`) : "";
+    }
     const pi = box.querySelector("#qxr-prog");
     if (pi && pi.firstChild && pi.firstChild.style) pi.firstChild.style.width = ((sec / 60) * 100).toFixed(1) + "%";
     box.className = (cfg.mini ? "mini" : "") + (cfg.collapsed ? " collapsed" : "");
@@ -650,6 +741,12 @@
     else if (tab === "stats") html += tabStats();
     else if (tab === "set") html += `<div class="mut small">ফ্রেম ${frames} · tick ${tickCount} · ইতিহাস ${histFrames}` + (scanSent ? ` (অনুরোধ ${scanSent})` : "") + "</div>";
     box.querySelector("#qxr-live").innerHTML = html;
+    if (tab === "set") {
+      const bs = box.querySelector("#qxr-bstat");
+      if (bs) bs.textContent = !cfg.bridge ? `বন্ধ · ডিভাইস ${cfg.device}` :
+        `ডিভাইস ${cfg.device} · পাঠানো ${bridge.sent} ক্যান্ডেল` + (bridge.lastOk ? ` · শেষ সফল ${Math.round((Date.now() - bridge.lastOk) / 1000)}s আগে` : "") +
+        (bridge.lastErr ? ` · ⚠️ ${bridge.lastErr}` : !cfg.bridgeCode ? " · কোড দাও" : "");
+    }
     const ctl = box.querySelector("#qxr-ctl");
     if (ctl && ctl.style) ctl.style.display = tab === "set" ? "block" : "none";
   }
@@ -673,6 +770,11 @@
           <label><input id="qxr-voice" type="checkbox" ${cfg.voice ? "checked" : ""}>ভয়েস (অ্যাসেট + CALL/PUT বলে)</label>
           <label><input id="qxr-otc" type="checkbox" ${cfg.otcSignals ? "checked" : ""}>OTC সিগন্যাল</label>
           <label><input id="qxr-only" type="checkbox" ${cfg.onlySignals ? "checked" : ""}>সব অ্যাসেট: শুধু সিগন্যাল-ওয়ালা</label></div>
+      </div>
+      <div class="card"><b>🛰 লাইভ ব্রিজ</b> <span class="mut small">(তোমার নিজের Supabase-এ বন্ধ ক্যান্ডেল + স্ট্যাটাস পাঠায়, যাতে Arena-র এজেন্ট এখান থেকে দেখতে পারে)</span>
+        <div class="frow"><label><input id="qxr-bridge" type="checkbox" ${cfg.bridge ? "checked" : ""}>চালু</label>
+          কোড <input id="qxr-bcode" type="password" style="width:190px" placeholder="ref:sb_publishable_…" value="${esc(cfg.bridgeCode)}"></div>
+        <div class="mut small" id="qxr-bstat"></div>
       </div>
       <div class="card"><b>ডাটা</b>
         <div class="frow"><label title="খোলা চার্টের অ্যাসেটের পুরোনো ক্যান্ডেল ২০০-র টুকরোয় আনে (৪ সেকেন্ডে একটা অনুরোধ, অ্যাসেট প্রতি ৩০০০ পর্যন্ত)। স্ব-পরীক্ষা আর ভবিষ্যতের OTC ট্রেনিংয়ের জন্য। আগে 📥-তে সম্মতি লাগবে"><input id="qxr-deep" type="checkbox" ${cfg.deepHist ? "checked" : ""}>📚 গভীর ইতিহাস</label>
@@ -704,6 +806,10 @@
       };
     };
     chk("#qxr-deep", "deepHist");
+    chk("#qxr-bridge", "bridge", "লাইভ ব্রিজ: প্রতি মিনিটে বন্ধ হওয়া ক্যান্ডেল (অ্যাসেট, সময়, দাম, payout), সিগন্যালের ফল আর প্যানেলের স্ট্যাটাস " +
+      "তোমার নিজের Supabase প্রজেক্টে পাঠানো হবে। পাসওয়ার্ড, কুকি, ব্যালান্স বা অ্যাকাউন্টের কিছু পাঠানো হয় না। চালু করবে?");
+    const bc = box.querySelector("#qxr-bcode");
+    if (bc) bc.onchange = () => { cfg.bridgeCode = String(bc.value || "").trim(); bridge.lastErr = ""; bridge.lastTry = 0; save(); };
     chk("#qxr-beep", "beep"); chk("#qxr-voice", "voice"); chk("#qxr-otc", "otcSignals"); chk("#qxr-only", "onlySignals");
     chk("#qxr-scan", "scanAll", "সব মার্কেট স্ক্যান: প্রতি মিনিটে খোলা অ্যাসেটগুলোর ক্যান্ডেল-ইতিহাস ওয়েবসাইটের কাছে চাওয়া হবে " +
       "(চার্টে অ্যাসেট বদলালে ওয়েবসাইট নিজেও এটাই চায়)। কোনো ট্রেড/অর্ডার পাঠানো হয় না। তবু Quotex এটাকে অস্বাভাবিক " +
@@ -717,16 +823,16 @@
           t.res === 1 ? "WIN" : t.res === -1 ? "LOSS" : "DRAW"].join(",")));
       download("qx_signals.csv", rows.join("\n") + "\n");
     };
-    box.querySelector("#qxr-ev").onclick = () => download("qx_selftest.csv", ["candle_utc,symbol,pred,confidence,correct"].concat(evalSt.rows.map((r) =>
-      [new Date(r[1] * 1000).toISOString().slice(0, 19).replace("T", " "), r[0], r[2] > 0 ? "UP" : "DOWN", r[3], r[4]].join(","))).join("\n") + "\n");
+    box.querySelector("#qxr-ev").onclick = () => download("qx_selftest.csv", ["candle_utc,symbol,pred,confidence,correct,payout"].concat(evalSt.rows.map((r) =>
+      [new Date(r[1] * 1000).toISOString().slice(0, 19).replace("T", " "), r[0], r[2] > 0 ? "UP" : "DOWN", r[3], r[4], r[5] == null ? "" : r[5]].join(","))).join("\n") + "\n");
     box.querySelector("#qxr-dbg").onclick = () => download("qx_debug.json", JSON.stringify(
-      { version: 5, frames, tickCount, histFrames, scanSent, deepReq, selftest: evalSt.agg, eventCounts, outSamples, replySamples,
+      { version: 6, device: cfg.device, bridge: { on: cfg.bridge, sent: bridge.sent, err: bridge.lastErr }, frames, tickCount, histFrames, scanSent, deepReq, selftest: evalSt.agg, eventCounts, outSamples, replySamples,
         payouts, open: openFlag, symbols: Object.keys(lastPrice),
         candles: Object.fromEntries(Object.keys(book.closed).map((k) => [k, book.closed[k].length])), unknownSamples: unknown }, null, 1));
     box.querySelector("#qxr-reset").onclick = () => {
       if (!confirm("সব জমানো ক্যান্ডেল আর ফলাফল মুছবে?")) return;
       book.closed = {}; fwd = new C.ForwardTester({ expiry: 3 });
-      evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, rows: [] };
+      evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, band: newBand(), rows: [] };
       for (const k of Object.keys(lastSig)) delete lastSig[k];
       for (const k of Object.keys(analysis)) delete analysis[k];
       save(); renderCtl(); render(true);

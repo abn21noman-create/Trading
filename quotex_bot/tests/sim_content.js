@@ -65,11 +65,13 @@ const HISTBTN = !!process.env.SIM_HISTBTN;
 const DUMP = process.env.SIM_DUMP || "";
 const DEEP = !!process.env.SIM_DEEP;  // 📚 গভীর ইতিহাস + 🧪 স্ব-পরীক্ষা
 const GAP = !!process.env.SIM_GAP || DEEP;   // ব্যবহারকারীর আসল অবস্থা (v3.3 ডিবাগ): শুধু খোলা চার্টের tick আসে, ইতিহাসের candles ৪ মিনিট আগে শেষ, বাকিটা কাঁচা tick   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
-const storage = { qxr_cfg: DEEP ? { scanAll: false, minPayout: 85, tab: "all", v34: true, histOk: true }
+const storage = { qxr_cfg: DEEP ? { scanAll: false, minPayout: 85, tab: "all", v34: true, histOk: true, bridge: true, bridgeCode: "cijohomtputjeacjkcil:sb_publishable_TESTKEY12345" }
   : GAP ? { scanAll: false, minPayout: 85, tab: "all", v34: true }
   : HISTBTN ? { scanAll: false, minPayout: 95, tab: "all", v34: true }
   : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, tab: "all", v34: true } };
-const chrome = { storage: { local: {
+const bridgeMsgs = [];
+const chrome = { runtime: { sendMessage: (m, cb) => { bridgeMsgs.push(JSON.parse(JSON.stringify(m))); setImmediate(() => cb({ ok: true, status: 200, body: "1" })); } },
+  storage: { local: {
   get: () => Promise.resolve(JSON.parse(JSON.stringify(storage))),
   set: (o) => { Object.assign(storage, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
 } } };
@@ -161,6 +163,7 @@ const PRE = DEEP ? 3300 : HISTBTN || GAP ? 700 : 0;                 // সার
     pump();
     for (const iv of intervals) if (simMs >= iv.next) { iv.next += iv.ms; iv.f(); }
     pump();
+    if (s >= 0 && s % 5 === 0) await new Promise((r) => setImmediate(r));   // async কোড (ব্রিজ) এগোতে দাও, আসল ব্রাউজারের মতো
     if (DUMP && !heroHtml && s % 10 === 0) {          // প্রিভিউর জন্য একটা লাইভ সিগন্যাল-কার্ড ধরো
       win.__qxrTest.setTab("sig"); const h = box.q("#qxr-live").innerHTML;
       if (h.includes('class="hero')) heroHtml = h;
@@ -210,7 +213,23 @@ body{background:#0a0d14;color:#ccc;font-family:system-ui;margin:20px}.wrap{displ
     // আবার চালালে একই ক্যান্ডেল দুবার গোনা হয় না
     const before = n; for (let k = 0; k < 50; k++) for (const iv of intervals) iv.f();
     assert.strictEqual(storage.qxr_eval.agg.otc.all[0], before, "no double counting");
-    console.log("sim ok (deep history + self-test)");
+    // 🛰 ব্রিজ: সব ক্যান্ডেল একবারই গেছে, স্ট্যাটাসে স্ব-পরীক্ষা আছে
+    const cand = bridgeMsgs.filter((m) => m.fn === "qx_candles");
+    if (process.env.SIMDBG) console.log("bridge", bridgeMsgs.length, JSON.stringify(bridgeMsgs.slice(0, 2)).slice(0, 400));
+    assert.ok(cand.length > 0 && bridgeMsgs.every((m) => m.type === "qxr_bridge" && m.code === "cijohomtputjeacjkcil:sb_publishable_TESTKEY12345"));
+    const dev = cand[0].body.p_device;
+    assert.ok(/^[a-z0-9]{16}$/.test(dev) && bridgeMsgs.every((m) => m.body.p_device === dev), "stable device id");
+    const keys = new Set(); let dups = 0;
+    for (const m of cand) for (const r of m.body.p_rows) { const k = r.s + "|" + r.t; if (keys.has(k)) dups++; keys.add(k); assert.ok(r.t % 60 === 0 && r.h >= r.l); }
+    assert.strictEqual(dups, 0, "no duplicate uploads");
+    const miss = nE.filter((c) => !keys.has("EURUSD_otc|" + c.t));
+    if (process.env.SIMDBG) console.log("missing", miss.length, miss.slice(0, 3).map((c) => c.t), nE[0].t, nE[nE.length - 1].t);
+    assert.ok(miss.length <= 1, "every stored candle uploaded (except maybe the newest)");
+    const st = bridgeMsgs.filter((m) => m.fn === "qx_event" && m.body.p_kind === "status");
+    assert.ok(st.length >= 5 && st[st.length - 1].body.p_data.selftest.otc.all[0] > 1000 && st[st.length - 1].body.p_data.active === "EURUSD_otc", "status events");
+    assert.ok(statsHtml.includes("payout অনুযায়ী") && statsHtml.includes("payout ৯০%+"), "payout band table");
+    assert.ok(storage.qxr_eval.band.p90.all[0] > 1000, "EURUSD_otc 92% → p90 band");
+    console.log("sim ok (deep history + self-test + bridge)");
     return;
   }
   if (GAP) {

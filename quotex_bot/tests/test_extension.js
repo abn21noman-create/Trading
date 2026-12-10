@@ -7,11 +7,16 @@ const vm = require("vm");
 const C = require(path.join(__dirname, "..", "extension", "core.js"));
 
 let passed = 0;
+const pending = [];
 const SIG_MODE = ["--signals", "--forward", "--features", "--features2"].includes(process.argv[2]);
 function test(name, fn) {
   if (SIG_MODE) return;
-  try { fn(); passed++; console.log("ok  -", name); }
-  catch (e) { console.error("FAIL-", name, "\n", e); process.exitCode = 1; }
+  const fail = (e) => { console.error("FAIL-", name, "\n", e); process.exitCode = 1; };
+  try {
+    const r = fn();
+    if (r && r.then) pending.push(r.then(() => { passed++; console.log("ok  -", name); }, fail));
+    else { passed++; console.log("ok  -", name); }
+  } catch (e) { fail(e); }
 }
 
 test("tick frame (binary, \\x04 prefix) parse", () => {
@@ -153,6 +158,25 @@ test("inject.js command whitelist: only history/load can be sent", () => {
   assert.ok(sent[0].startsWith('42["history/load"'));
 });
 
+test("background.js bridge: only publishable key, only 2 RPCs, apikey header only", async () => {
+  const B = require(path.join(__dirname, "..", "extension", "background.js"));
+  const ref = "cijohomtputjeacjkcil";
+  assert.ok(B.parseCode(ref + ":sb_publishable_FAKEtestKEY_0123456789"));
+  assert.strictEqual(B.parseCode(ref + ":sb_secret_FAKEabcdefghijk"), null);                 // secret কী প্রত্যাখ্যান
+  assert.strictEqual(B.parseCode(ref + ":eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.x"), null); // service_role JWT
+  assert.strictEqual(B.parseCode("https://evil.example:sb_publishable_FAKEtestKEY"), null);
+  const calls = [];
+  global.fetch = async (url, opt) => { calls.push([url, opt]); return { ok: true, status: 200, text: async () => "2" }; };
+  const r = await B.call({ code: ref + ":sb_publishable_FAKEtestKEY_0123456789", fn: "qx_candles", body: { p_device: "abcdefgh12345678", p_rows: [] } });
+  assert.ok(r.ok);
+  assert.strictEqual(calls[0][0], "https://cijohomtputjeacjkcil.supabase.co/rest/v1/rpc/qx_candles");
+  assert.strictEqual(calls[0][1].headers.apikey, "sb_publishable_FAKEtestKEY_0123456789");
+  assert.ok(!("Authorization" in calls[0][1].headers));
+  const bad = await B.call({ code: ref + ":sb_publishable_FAKEtestKEY_0123456789", fn: "candles", body: {} });
+  assert.ok(!bad.ok && calls.length === 1, "non-whitelisted fn never fetched");
+  delete global.fetch;
+});
+
 test("prefill: server candle fixes a partial (few-tick) candle, never a fuller one", () => {
   const b = new C.CandleBook();
   const T = 1700000040;
@@ -240,5 +264,5 @@ if (process.argv[2] === "--features") {
   const inp = JSON.parse(fs.readFileSync(0, "utf8"));
   process.stdout.write(JSON.stringify(C.rsiBbRev(inp.close)));
 } else {
-  console.log(`\n${passed} টেস্ট পাস`);
+  Promise.all(pending).then(() => console.log(`\n${passed} টেস্ট পাস`));
 }

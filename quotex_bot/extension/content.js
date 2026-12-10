@@ -1,5 +1,5 @@
 /*
- * QX Recorder v3.4 — content script (isolated world)
+ * QX Recorder v3.5 — content script (isolated world)
  *
  * inject.js → ফ্রেম → core.js: tick/candle/payout → প্রতিটা অ্যাসেটে পূর্ণ বিশ্লেষণ
  *   (১০টা ক্যান্ডেল প্যাটার্ন + RSI/BB/EMA/Stoch/MACD + গবেষণা-মডেল) → "পরের ক্যান্ডেল" prediction
@@ -20,7 +20,7 @@
   const DEFAULTS = {
     minPayout: 90, manualPayout: 0, minLevel: "c1", beep: true, otcSignals: true,
     scanAll: false, scanMax: 25, scanMinPayout: 80, collapsed: false, onlySignals: false,
-    tab: "sig", mini: false, voice: false, histOk: false,
+    tab: "sig", mini: false, voice: false, histOk: false, deepHist: true, deepMax: 3000,
   };
   let cfg = Object.assign({}, DEFAULTS);
   const book = new C.CandleBook(3000);
@@ -30,7 +30,11 @@
   let frames = 0, tickCount = 0, clockOffset = 0, lastTickWall = 0, lastScanMinute = 0, scanSent = 0, histFrames = 0;
   const unknown = [];
   const eventCounts = {}, outSamples = [], replySamples = [];
-  let lastReqAt = 0;
+  let lastReqAt = 0, deepReq = 0;
+  const deep = {};                       // sym -> {reqAt, lastOldest, stalls, start}
+  // 🧪 স্ব-পরীক্ষা: জমা প্রতিটা ক্যান্ডেলে "মডেল তখন কী বলত, আর পরের ক্যান্ডেলে কী হলো"
+  const newAgg = () => ({ all: [0, 0], c5: [0, 0], c2: [0, 0], c1: [0, 0], c05: [0, 0] });
+  let evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, rows: [] };
   const SENSITIVE = /email|token|session|ssid|password|auth|balance|profile|name|phone|uid|user|deal|order/i;
   const redact = (t) => t.slice(0, 400).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>");
 
@@ -41,7 +45,11 @@
   const store = chrome.storage && chrome.storage.local;
   function load() {
     if (!store) return Promise.resolve();
-    return store.get(["qxr_cfg", "qxr_candles", "qxr_done"]).then((s) => {
+    return store.get(["qxr_cfg", "qxr_candles", "qxr_done", "qxr_eval"]).then((s) => {
+      if (s.qxr_eval && s.qxr_eval.agg) {
+        evalSt.agg = s.qxr_eval.agg; evalSt.rows = s.qxr_eval.rows || [];
+        for (const k of Object.keys(s.qxr_eval.done || {})) evalSt.done[k] = new Set(s.qxr_eval.done[k]);
+      }
       if (s.qxr_cfg) cfg = Object.assign({}, DEFAULTS, s.qxr_cfg);
       if (!cfg.v34) {
         // v3.4: লাইভ ডাটা দেখাল Quotex শুধু খোলা চার্টের history/load-এর উত্তর দেয় → সব-মার্কেট স্ক্যান অপচয়।
@@ -56,8 +64,14 @@
   function save() {
     if (!store) return;
     const cs = {};
-    for (const sym of Object.keys(book.closed)) cs[sym] = book.closed[sym].slice(-1500);
-    store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-8000) }).catch(() => {});
+    // সাম্প্রতিক ১৫টা অ্যাসেটের ৩০০০টা পর্যন্ত ক্যান্ডেল রাখা হয় (স্ব-পরীক্ষা আর ভবিষ্যতের OTC ট্রেনিংয়ের ডাটা), বাকিগুলোর ৪০০টা
+    const syms = Object.keys(book.closed).filter((s) => book.closed[s].length)
+      .sort((a, b) => book.closed[b][book.closed[b].length - 1].t - book.closed[a][book.closed[a].length - 1].t);
+    syms.forEach((sym, i) => { cs[sym] = book.closed[sym].slice(i < 15 ? -3000 : -400); });
+    const done = {};
+    for (const k of Object.keys(evalSt.done)) if (cs[k]) done[k] = Array.from(evalSt.done[k]).slice(-4000);
+    store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-8000),
+      qxr_eval: { agg: evalSt.agg, rows: evalSt.rows.slice(-10000), done } }).catch(() => {});
   }
 
   // ------------------------------------------------------------ frames
@@ -154,6 +168,7 @@
   setInterval(() => {
     for (const [sym, c] of book.closeStale(nowS())) onCandle(sym, c);
     scanTick();
+    evalTick();
     render();
   }, 1000);
   setInterval(save, 30000);
@@ -234,9 +249,9 @@
   // ------------------------------------------------------------ all-markets scanner (opt-in)
   let scanQueue = [];
   const manualQueue = [];
-  function requestHistory(sym, n, big) {
+  function requestHistory(sym, n, big, endT) {
     const have = contiguousTail(book.get(sym)).length;
-    const t = Math.floor(n);
+    const t = Math.floor(endT || n);
     // offset = সেকেন্ড (pyquotex: period*200)। প্রথমবার ৬০০ ক্যান্ডেল, পরে শুধু শেষ ১০টা
     // pyquotex-এর মতো ২০০ ক্যান্ডেলের টুকরো (offset 12000s); বড় অনুরোধ সার্ভার উপেক্ষা করতে পারে
     const payload = { asset: sym, index: t, time: t, offset: big || have < 150 ? 12000 : 600, period: 60 };
@@ -245,6 +260,52 @@
     lastReqAt = Date.now();
     lastRepair[sym] = Date.now();        // একই অ্যাসেটে ৬০ সেকেন্ডের মধ্যে দ্বিতীয় "ফাঁক ভরা" অনুরোধ নয়
   }
+  /** 📚 গভীর ইতিহাস: খোলা চার্টের অ্যাসেটের আরো পুরোনো ক্যান্ডেল, ২০০-র টুকরোয়, ৪ সেকেন্ডে একটা অনুরোধ।
+   *  (Quotex শুধু খোলা চার্টের history/load-এর উত্তর দেয়।) পরপর ৩বার নতুন কিছু না এলে ওই অ্যাসেটে থামে। */
+  function deepTick(sym, n) {
+    const cs = book.get(sym);
+    if (cs.length < 150 || cs.length >= Math.min(3000, cfg.deepMax || 3000)) return;
+    const d = deep[sym] || (deep[sym] = { reqAt: 0, lastOldest: null, stalls: 0, start: cs.length });
+    if (d.stalls >= 3 || Date.now() - d.reqAt < 4000) return;
+    const oldest = cs[0].t;
+    d.stalls = d.lastOldest === oldest ? d.stalls + 1 : 0;
+    if (d.stalls >= 3) return;
+    d.lastOldest = oldest; d.reqAt = Date.now();
+    deepReq++;
+    requestHistory(sym, n, true, oldest);
+  }
+
+  /** 🧪 প্রতি সেকেন্ডে ~৪০ms: এখনো যাচাই না হওয়া ক্যান্ডেলগুলোতে মডেল চালাও (শুধু ওই সময় পর্যন্ত ডাটা দিয়ে) */
+  function evalTick() {
+    if (!MODEL || !MODEL.levels) return;
+    const t0 = Date.now(), L = MODEL.levels;
+    for (const sym of Object.keys(book.closed)) {
+      const cs = book.closed[sym];
+      const done = evalSt.done[sym] || (evalSt.done[sym] = new Set());
+      let start = 0;
+      for (let i = 1; i <= cs.length; i++) {
+        if (i < cs.length && cs[i].t - cs[i - 1].t === 60) continue;
+        for (let j = start + 149; j < i - 1; j++) {
+          if (done.has(cs[j].t)) continue;
+          done.add(cs[j].t);
+          const nx = cs[j + 1];
+          if (nx.n > 0 && nx.n < 20) continue;                 // আধা ক্যান্ডেল (ট্যাব বদলের মাঝখানে) — বাদ
+          if (nx.c === nx.o) continue;                          // ড্র
+          const a = C.analyze(cs.slice(Math.max(start, j - 599), j + 1), MODEL, {});
+          if (!a) continue;
+          const hit = (nx.c > nx.o) === (a.dir > 0) ? 1 : 0;
+          const g = evalSt.agg[isOtc(sym) ? "otc" : "real"];
+          g.all[0]++; g.all[1] += hit;
+          for (const k of ["c5", "c2", "c1", "c05"]) if (a.conf >= L[k]) { g[k][0]++; g[k][1] += hit; }
+          evalSt.rows.push([sym, cs[j].t, a.dir, +a.conf.toFixed(4), hit]);
+          if (evalSt.rows.length > 12000) evalSt.rows.splice(0, 2000);
+          if (Date.now() - t0 > 40) return;
+        }
+        start = i;
+      }
+    }
+  }
+
   function scanTick() {
     const n = nowS();
     for (let k = 0; k < 2 && manualQueue.length; k++) requestHistory(manualQueue.shift(), n, true);
@@ -254,7 +315,7 @@
     if (cfg.histOk && act && contiguousTail(book.get(act)).length < 150 && Date.now() - (lastRepair[act] || 0) > 60000) {
       lastRepair[act] = Date.now();
       requestHistory(act, n, true);
-    }
+    } else if (cfg.histOk && cfg.deepHist && act) deepTick(act, n);
     if (!cfg.scanAll) { scanQueue = []; return; }
     const minute = Math.floor(n / 60);
     if (n - minute * 60 >= 2 && minute !== lastScanMinute) {
@@ -273,7 +334,7 @@
   const box = document.createElement("div");
   box.id = "qxr-panel";
   box.innerHTML =
-    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.4</small><span id="qxr-dot" class="dot"></span>' +
+    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.5</small><span id="qxr-dot" class="dot"></span>' +
     '<span id="qxr-timer" class="pill">--s</span><span class="sp"></span>' +
     '<span id="qxr-mini" class="hbtn" title="ছোট/বড় ভিউ">◱</span><span id="qxr-tog" class="hbtn" title="লুকাও/দেখাও">–</span></div>' +
     '<div id="qxr-prog"><i></i></div>' +
@@ -327,7 +388,7 @@
   const arrow = (d) => (d > 0 ? '<span class="up">▲ CALL</span>' : '<span class="dn">▼ PUT</span>');
   const vote = (v) => (v > 0 ? '<span class="up">↑</span>' : v < 0 ? '<span class="dn">↓</span>' : '<span class="mut">·</span>');
   const hhmm = (S) => { const d = new Date((S + 60 - clockOffset) * 1000); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
-  const LVCLS = { "খুব শক্ত": "lv4", "শক্ত": "lv3", "মাঝারি": "lv2", "দুর্বল": "lv1" };
+  const LVCLS = { "খুব শক্ত": "lv4", "শক্ত": "lv3", "মাঝারি": "lv2", "হালকা": "lvh", "দুর্বল": "lv1" };
   const badge = (lv) => `<span class="badge ${LVCLS[lv] || "lv1"}">${lv}</span>`;
   function probBar(a) {
     const prob = a.dir > 0 ? a.pUp : 1 - a.pUp;
@@ -448,6 +509,12 @@
       h += `<div class="chips"><span class="mut">💡 বেশি payout:</span> ` +
         best.map((s) => `<span class="chip${lastPrice[s] != null ? " on" : ""}" title="${lastPrice[s] != null ? "ট্যাব খোলা আছে" : "Quotex-এ এই ট্যাব খোলো"}">${nice(s)}${isOtc(s) ? " OTC" : ""} ${Math.round(payouts[s] * 100)}%</span>`).join("") + "</div>";
     }
+    {
+      const g = evalSt.agg, n = g.otc.all[0] + g.real.all[0], s1 = g.otc.c1[0] + g.real.c1[0], w1 = g.otc.c1[1] + g.real.c1[1];
+      const s5 = g.otc.c5[0] + g.real.c5[0], w5 = g.otc.c5[1] + g.real.c5[1];
+      if (n) h += `<div class="chips"><span class="mut">🧪 স্ব-পরীক্ষা:</span> <span class="chip">${n} ক্যান্ডেল যাচাই</span>` +
+        `<span class="chip">হালকা+ ${s5}টা${s5 ? " · " + pct(w5 / s5) : ""}</span><span class="chip">শক্ত+ ${s1}টা${s1 ? " · " + pct(w1 / s1) : ""}</span> <a data-act="tab" data-tab="stats">বিস্তারিত →</a></div>`;
+    }
     // সাম্প্রতিক সিগন্যাল
     const rec = fwd.open.concat(fwd.done).filter((t) => t.kind !== "rsibb").sort((a, b) => b.S - a.S).slice(0, 8);
     h += `<div class="card"><div class="row"><b>🕘 সাম্প্রতিক "পরের ক্যান্ডেল" সিগন্যাল</b>`;
@@ -496,8 +563,37 @@
   }
 
   // ---------- 📊 ফলাফল
+  function wilson(n, w) {
+    if (!n) return [0, 1];
+    const z = 1.96, p = w / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, e = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+    return [c - e, c + e];
+  }
+  function evalCard() {
+    const cnt = (k) => evalSt.agg.otc[k][0] + evalSt.agg.real[k][0];
+    if (!cnt("all")) return '<div class="card"><b>🧪 মডেলের স্ব-পরীক্ষা</b><div class="mut small">কমপক্ষে ১৫১টা টানা ক্যান্ডেল জমলে শুরু হবে।</div></div>';
+    const be = 1 / (1 + 0.92);
+    const rows = [["all", "সব ক্যান্ডেল", "≈৫০% হওয়াই স্বাভাবিক"], ["c5", "হালকা+ (সেরা ৫%)", ""], ["c2", "মাঝারি+ (সেরা ২%)", ""], ["c1", "শক্ত+ (সেরা ১%)", ""], ["c05", "খুব শক্ত (সেরা ০.৫%)", ""]];
+    let h = '<div class="card"><div class="row"><b>🧪 মডেলের স্ব-পরীক্ষা (জমা প্রতিটা ক্যান্ডেলে)</b><span class="mut small">BE @৯২% = ' + pct(be) + "</span></div>" +
+      '<table class="qxr-tab ev"><tr><th>লেভেল</th><th>বাজার</th><th>ক্যান্ডেল</th><th>সঠিক</th><th>95% ব্যবধান</th><th>রায়</th></tr>';
+    for (const [k, label, note] of rows) {
+      for (const mk of ["otc", "real"]) {
+        const [n, w] = evalSt.agg[mk][k];
+        if (!n && (mk === "real" || k !== "all")) continue;
+        const [lo, hi] = wilson(n, w);
+        const verdict = k === "all" ? `<span class="mut">${note}</span>` : n < 100 ? '<span class="mut">ডাটা কম</span>' :
+          lo > be ? '<span class="up">লাভজনক মনে হচ্ছে</span>' : hi < be ? '<span class="dn">লোকসান</span>' : '<span class="mut">অনিশ্চিত</span>';
+        h += `<tr><td>${label}</td><td>${mk === "otc" ? "OTC" : "আসল"}</td><td>${n}</td><td class="${k !== "all" && n >= 30 ? (w / n >= be ? "up" : "dn") : ""}">${pct(w / n)}</td>` +
+          `<td class="mut">${n ? pct(lo) + "–" + pct(hi) : ""}</td><td>${verdict}</td></tr>`;
+      }
+    }
+    h += "</table>" +
+      `<div class="mut small">প্রতিটা জমা ক্যান্ডেলে দেখা হয়: শুধু ওই সময় পর্যন্ত ডাটা দিয়ে মডেল কী বলত, আর পরের ক্যান্ডেলে আসলে কী হলো। এটা আসল ট্রেড নয়, কিন্তু প্রতিটা ট্যাব-ক্লিকে শত শত পরীক্ষা হয়। ` +
+      `"শক্ত+" লেভেলে ৩০০+ নমুনা না জমা পর্যন্ত কোনো সিদ্ধান্ত নিয়ো না।${deepReq ? ` · 📚 গভীর ইতিহাসের অনুরোধ ${deepReq}` : ""}</div></div>`;
+    return h;
+  }
+
   function tabStats() {
-    let h = '<div class="grid">';
+    let h = evalCard() + '<div class="grid">';
     h += statCard("পরের ক্যান্ডেল · আসল মার্কেট", fwd.stats((t) => t.kind === "next1" && !t.otc));
     h += statCard("পরের ক্যান্ডেল · OTC (যাচাইহীন)", fwd.stats((t) => t.kind === "next1" && t.otc));
     h += statCard("৩মি RSI+BB · আসল", fwd.stats((t) => t.kind === "rsibb" && !t.otc));
@@ -506,7 +602,7 @@
     if (fs_.n) h += statCard("দ্রুত মডেল (গরম হওয়ার সময়)", fs_);
     h += "</div>";
     // লেভেল অনুযায়ী
-    const lvls = ["খুব শক্ত", "শক্ত", "মাঝারি"];
+    const lvls = ["খুব শক্ত", "শক্ত", "মাঝারি", "হালকা"];
     const rowsL = lvls.map((lv) => [lv, fwd.stats((t) => t.kind === "next1" && t.level === lv)]).filter(([, st]) => st.n);
     if (rowsL.length) {
       h += '<div class="card"><b>লেভেল অনুযায়ী (পরের ক্যান্ডেল)</b>' + rowsL.map(([lv, st]) =>
@@ -569,7 +665,7 @@
   function renderCtl() {
     box.querySelector("#qxr-ctl").innerHTML = `<div class="qxr-cfg">
       <div class="card"><b>সিগন্যাল</b>
-        <div class="frow">সিগন্যাল লেভেল <select id="qxr-lv">${[["c2", "মাঝারি+ (সেরা ২%)"], ["c1", "শক্ত+ (সেরা ১%)"], ["c05", "খুব শক্ত (সেরা ০.৫%)"]]
+        <div class="frow">সিগন্যাল লেভেল <select id="qxr-lv">${[["c5", "হালকা+ (সেরা ৫%) — বেশি ট্রেড, কম নির্ভুল"], ["c2", "মাঝারি+ (সেরা ২%)"], ["c1", "শক্ত+ (সেরা ১%)"], ["c05", "খুব শক্ত (সেরা ০.৫%)"]]
     .map(([k, t]) => `<option value="${k}"${cfg.minLevel === k ? " selected" : ""}>${t}</option>`).join("")}</select></div>
         <div class="frow">ন্যূনতম payout <input id="qxr-min" type="number" value="${cfg.minPayout}">%
           &nbsp; ম্যানুয়াল payout <input id="qxr-man" type="number" value="${cfg.manualPayout}" title="0 = ওয়েবসাইট থেকে পড়া">%</div>
@@ -579,9 +675,10 @@
           <label><input id="qxr-only" type="checkbox" ${cfg.onlySignals ? "checked" : ""}>সব অ্যাসেট: শুধু সিগন্যাল-ওয়ালা</label></div>
       </div>
       <div class="card"><b>ডাটা</b>
-        <div class="frow"><label title="লাইভ ডাটায় দেখা গেছে Quotex শুধু খোলা চার্টের অনুরোধের উত্তর দেয়, তাই সাধারণত কাজে আসে না"><input id="qxr-scan" type="checkbox" ${cfg.scanAll ? "checked" : ""}>সব মার্কেট স্ক্যান (সাধারণত অকাজের)</label>
+        <div class="frow"><label title="খোলা চার্টের অ্যাসেটের পুরোনো ক্যান্ডেল ২০০-র টুকরোয় আনে (৪ সেকেন্ডে একটা অনুরোধ, অ্যাসেট প্রতি ৩০০০ পর্যন্ত)। স্ব-পরীক্ষা আর ভবিষ্যতের OTC ট্রেনিংয়ের জন্য। আগে 📥-তে সম্মতি লাগবে"><input id="qxr-deep" type="checkbox" ${cfg.deepHist ? "checked" : ""}>📚 গভীর ইতিহাস</label>
+          <label title="লাইভ ডাটায় দেখা গেছে Quotex শুধু খোলা চার্টের অনুরোধের উত্তর দেয়, তাই সাধারণত কাজে আসে না"><input id="qxr-scan" type="checkbox" ${cfg.scanAll ? "checked" : ""}>সব মার্কেট স্ক্যান (সাধারণত অকাজের)</label>
           সর্বোচ্চ <input id="qxr-smax" type="number" value="${cfg.scanMax}">টা, payout ≥ <input id="qxr-smin" type="number" value="${cfg.scanMinPayout}">%</div>
-        <div class="qxr-btns"><button id="qxr-hist" title="খোলা অ্যাসেটগুলোর শেষ ২০০ ক্যান্ডেল একবার আনে">📥 ইতিহাস আনো</button><button id="qxr-csv">ক্যান্ডেল CSV</button><button id="qxr-sig">সিগন্যাল CSV</button>
+        <div class="qxr-btns"><button id="qxr-hist" title="খোলা অ্যাসেটগুলোর শেষ ২০০ ক্যান্ডেল একবার আনে">📥 ইতিহাস আনো</button><button id="qxr-csv">ক্যান্ডেল CSV</button><button id="qxr-sig">সিগন্যাল CSV</button><button id="qxr-ev">পরীক্ষা CSV</button>
         <button id="qxr-dbg">ডিবাগ</button><button id="qxr-reset">রিসেট</button></div>
       </div></div>
       <div class="qxr-warn">⚠️ শিক্ষা/ডেমো টুল — কোনো ট্রেড করে না। "পরের ক্যান্ডেল" মডেল v3.2 (গোল্ড ২০২৪–২৫ টেস্ট):
@@ -597,7 +694,7 @@
     };
     num("#qxr-min", "minPayout", 0, 100); num("#qxr-man", "manualPayout", 0, 100);
     const lv = box.querySelector("#qxr-lv");
-    if (lv) lv.onchange = () => { if (["c2", "c1", "c05"].includes(lv.value)) cfg.minLevel = lv.value; save(); render(true); };
+    if (lv) lv.onchange = () => { if (["c5", "c2", "c1", "c05"].includes(lv.value)) cfg.minLevel = lv.value; save(); render(true); };
     num("#qxr-smax", "scanMax", 1, 60); num("#qxr-smin", "scanMinPayout", 0, 100);
     const chk = (id, key, confirmMsg) => {
       const el = box.querySelector(id);
@@ -606,6 +703,7 @@
         cfg[key] = el.checked; save(); render(true);
       };
     };
+    chk("#qxr-deep", "deepHist");
     chk("#qxr-beep", "beep"); chk("#qxr-voice", "voice"); chk("#qxr-otc", "otcSignals"); chk("#qxr-only", "onlySignals");
     chk("#qxr-scan", "scanAll", "সব মার্কেট স্ক্যান: প্রতি মিনিটে খোলা অ্যাসেটগুলোর ক্যান্ডেল-ইতিহাস ওয়েবসাইটের কাছে চাওয়া হবে " +
       "(চার্টে অ্যাসেট বদলালে ওয়েবসাইট নিজেও এটাই চায়)। কোনো ট্রেড/অর্ডার পাঠানো হয় না। তবু Quotex এটাকে অস্বাভাবিক " +
@@ -619,13 +717,16 @@
           t.res === 1 ? "WIN" : t.res === -1 ? "LOSS" : "DRAW"].join(",")));
       download("qx_signals.csv", rows.join("\n") + "\n");
     };
+    box.querySelector("#qxr-ev").onclick = () => download("qx_selftest.csv", ["candle_utc,symbol,pred,confidence,correct"].concat(evalSt.rows.map((r) =>
+      [new Date(r[1] * 1000).toISOString().slice(0, 19).replace("T", " "), r[0], r[2] > 0 ? "UP" : "DOWN", r[3], r[4]].join(","))).join("\n") + "\n");
     box.querySelector("#qxr-dbg").onclick = () => download("qx_debug.json", JSON.stringify(
-      { version: 4, frames, tickCount, histFrames, scanSent, eventCounts, outSamples, replySamples,
+      { version: 5, frames, tickCount, histFrames, scanSent, deepReq, selftest: evalSt.agg, eventCounts, outSamples, replySamples,
         payouts, open: openFlag, symbols: Object.keys(lastPrice),
         candles: Object.fromEntries(Object.keys(book.closed).map((k) => [k, book.closed[k].length])), unknownSamples: unknown }, null, 1));
     box.querySelector("#qxr-reset").onclick = () => {
       if (!confirm("সব জমানো ক্যান্ডেল আর ফলাফল মুছবে?")) return;
       book.closed = {}; fwd = new C.ForwardTester({ expiry: 3 });
+      evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, rows: [] };
       for (const k of Object.keys(lastSig)) delete lastSig[k];
       for (const k of Object.keys(analysis)) delete analysis[k];
       save(); renderCtl(); render(true);

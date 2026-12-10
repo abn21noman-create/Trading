@@ -178,7 +178,7 @@ test("prefill returns only candles newer than the last known; analyze() works", 
   require(path.join(__dirname, "..", "extension", "model.js"));
   const a = C.analyze(b.get("A"), globalThis.QXModel);
   assert.ok(a && a.pUp > 0 && a.pUp < 1);
-  assert.ok(["খুব শক্ত", "শক্ত", "মাঝারি", "দুর্বল"].includes(a.level));
+  assert.ok(["খুব শক্ত", "শক্ত", "মাঝারি", "হালকা", "দুর্বল"].includes(a.level));
   assert.strictEqual(C.analyze(b.get("A").slice(0, 140), globalThis.QXModel), null); // v2: ১৫০ লাগে
 });
 

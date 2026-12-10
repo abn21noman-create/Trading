@@ -63,8 +63,10 @@ win.WebSocket = FakeWS;
 
 const HISTBTN = !!process.env.SIM_HISTBTN;
 const DUMP = process.env.SIM_DUMP || "";
-const GAP = !!process.env.SIM_GAP;   // ব্যবহারকারীর আসল অবস্থা (v3.3 ডিবাগ): শুধু খোলা চার্টের tick আসে, ইতিহাসের candles ৪ মিনিট আগে শেষ, বাকিটা কাঁচা tick   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
-const storage = { qxr_cfg: GAP ? { scanAll: false, minPayout: 85, tab: "all", v34: true }
+const DEEP = !!process.env.SIM_DEEP;  // 📚 গভীর ইতিহাস + 🧪 স্ব-পরীক্ষা
+const GAP = !!process.env.SIM_GAP || DEEP;   // ব্যবহারকারীর আসল অবস্থা (v3.3 ডিবাগ): শুধু খোলা চার্টের tick আসে, ইতিহাসের candles ৪ মিনিট আগে শেষ, বাকিটা কাঁচা tick   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
+const storage = { qxr_cfg: DEEP ? { scanAll: false, minPayout: 85, tab: "all", v34: true, histOk: true }
+  : GAP ? { scanAll: false, minPayout: 85, tab: "all", v34: true }
   : HISTBTN ? { scanAll: false, minPayout: 95, tab: "all", v34: true }
   : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, tab: "all", v34: true } };
 const chrome = { storage: { local: {
@@ -107,8 +109,8 @@ function instrumentsFrame() {
 function onServerRequest(text) {
   const m = JSON.parse(text.slice(2));
   assert.strictEqual(m[0], "history/load");
-  const { asset, offset, index } = m[1];
-  const n = Math.floor(simMs / 1000);
+  const { asset, offset, index, time } = m[1];
+  const n = Math.min(Math.floor(simMs / 1000), time || Infinity);   // pyquotex-এর মতো: time = শেষ সময়
   const bars = (minuteBars[asset] || []).filter((b) => b.t >= n - offset && b.t + 60 <= n);
   const reply = { asset, index, period: 60, data: bars.map((b) => [b.t, b.o, b.c, b.h, b.l]) };
   later(() => FakeWS.last.emit('451-["history/load/reply",{"_placeholder":true,"num":0}]'), 50);
@@ -116,8 +118,8 @@ function onServerRequest(text) {
 }
 
 // ---------------------------------------------------------------- চালাও
-const MINUTES = GAP ? 12 : HISTBTN ? 40 : 420;
-const PRE = HISTBTN || GAP ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
+const MINUTES = DEEP ? 14 : GAP ? 12 : HISTBTN ? 40 : 420;
+const PRE = DEEP ? 3300 : HISTBTN || GAP ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
 (async () => {
   await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
   const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
@@ -139,7 +141,7 @@ const PRE = HISTBTN || GAP ? 700 : 0;                 // সার্ভার�
       else { cb.h = Math.max(cb.h, px); cb.l = Math.min(cb.l, px); cb.c = px; }
     }
     if (s < 0) continue;                        // extension চালুর আগের সময়
-    if (GAP && s === 2) {                        // পেজ লোড: দুটো খোলা ট্যাবের history/list/v2
+    if (GAP && !DEEP && s === 2) {                        // পেজ লোড: দুটো খোলা ট্যাবের history/list/v2
       for (const sym of ["EURUSD_otc", "AUDCAD"]) {
         const bars = minuteBars[sym], cut = bars.length - 4;
         const candles = bars.slice(Math.max(0, cut - 200), cut).map((b) => [b.t, b.o, b.c, b.h, b.l]);
@@ -194,6 +196,23 @@ body{background:#0a0d14;color:#ccc;font-family:system-ui;margin:20px}.wrap{displ
   }
   console.log(JSON.stringify(dbg)); if (process.env.SIMDBG) console.log(html.replace(/<[^>]+>/g, " ").slice(0, 3000));
 
+  if (DEEP) {
+    const ev = storage.qxr_eval, nE = (storage.qxr_candles || {}).EURUSD_otc || [];
+    if (process.env.SIMDBG) console.log(nE.length, JSON.stringify(ev.agg), sentToServer.length);
+    assert.ok(sentToServer.length >= 14 && sentToServer.length < 40 && sentToServer.every((t) => t.includes('"asset":"EURUSD_otc"')), "deep requests only for the chart asset");
+    assert.ok(nE.length >= 2900, "deep history filled ~3000 candles: " + nE.length);
+    for (let i = 1; i < nE.length; i++) assert.strictEqual(nE[i].t - nE[i - 1].t, 60, "contiguous");
+    const [n, w] = ev.agg.otc.all;
+    assert.ok(n > 2500, "self-test evaluated most candles: " + n);
+    assert.ok(w / n > 0.45 && w / n < 0.55, "random walk ≈ 50%: " + (w / n));
+    assert.ok(ev.rows.length === n && ev.rows.every((r) => r[0] === "EURUSD_otc"));
+    assert.ok(statsHtml.includes("স্ব-পরীক্ষা") && sigHtml.includes("ক্যান্ডেল যাচাই"), "self-test shown");
+    // আবার চালালে একই ক্যান্ডেল দুবার গোনা হয় না
+    const before = n; for (let k = 0; k < 50; k++) for (const iv of intervals) iv.f();
+    assert.strictEqual(storage.qxr_eval.agg.otc.all[0], before, "no double counting");
+    console.log("sim ok (deep history + self-test)");
+    return;
+  }
   if (GAP) {
     const txt = (h) => h.replace(/<[^>]+>/g, " ");
     const rows = (h) => h.split("<tr").slice(2);
@@ -213,7 +232,11 @@ body{background:#0a0d14;color:#ccc;font-family:system-ui;margin:20px}.wrap{displ
     const txt = (h) => h.replace(/<[^>]+>/g, " ");
     assert.ok(txt(midHtml).includes("গরম হচ্ছে 5/60") || txt(midHtml).includes("গরম হচ্ছে 4/60"), "warm-up before click");
     assert.ok(midHtml.includes("⛔"), "low payout marked");
-    assert.strictEqual(sentToServer.length, 2, "one request per open asset");
+    const P = (t) => JSON.parse(t.slice(2))[1];
+    assert.deepStrictEqual(sentToServer.slice(0, 2).map((t) => P(t).asset).sort(), ["AUDCAD", "EURUSD_otc"], "one request per open asset");
+    // তারপর শুধু 📚 গভীর ইতিহাস: একটা অ্যাসেটের, আরো পুরোনো সময়ের
+    const deepOnes = sentToServer.slice(2);
+    assert.ok(deepOnes.length < 30 && deepOnes.every((t) => P(t).time < P(sentToServer[0]).time - 3000), "deep history pages backwards");
     assert.ok(sentToServer.every((t) => t.startsWith('42["history/load",') && t.includes('"offset":12000')));
     assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(html), "full analysis after history");
     assert.ok(!html.includes("দ্রুত"), "v3 model (not fast) after history");

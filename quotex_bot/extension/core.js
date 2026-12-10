@@ -545,7 +545,7 @@
     if (model && model.levels) {
       // লেভেল = গবেষণার ভ্যালিড ডাটায় আত্মবিশ্বাসের quantile (c05 = সেরা 0.5% ক্যান্ডেল …)
       const L = model.levels;
-      level = conf >= L.c05 ? "খুব শক্ত" : conf >= L.c1 ? "শক্ত" : conf >= L.c2 ? "মাঝারি" : "দুর্বল";
+      level = conf >= L.c05 ? "খুব শক্ত" : conf >= L.c1 ? "শক্ত" : conf >= L.c2 ? "মাঝারি" : L.c5 != null && conf >= L.c5 ? "হালকা" : "দুর্বল";
       strong = conf >= (L[opts.minLevel || "c1"] != null ? L[opts.minLevel || "c1"] : L.c1);
     } else {
       level = conf >= 0.08 ? "খুব শক্ত" : conf >= 0.06 ? "শক্ত" : conf >= th ? "মাঝারি" : "দুর্বল";

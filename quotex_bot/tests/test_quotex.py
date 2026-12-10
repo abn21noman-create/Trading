@@ -193,7 +193,7 @@ class TestExtensionParity(unittest.TestCase):
     def test_js_unit_and_end_to_end_simulation(self):
         """node unit টেস্ট + নকল Quotex পেজে পুরো extension (inject→core→model→content, স্ক্যানার সহ)।"""
         for f, env in (("test_extension.js", {}), ("sim_content.js", {}), ("sim_content.js", {"SIM_LOWLEVEL": "1"}),
-                       ("sim_content.js", {"SIM_HISTBTN": "1"}), ("sim_content.js", {"SIM_GAP": "1"})):
+                       ("sim_content.js", {"SIM_HISTBTN": "1"}), ("sim_content.js", {"SIM_GAP": "1"}), ("sim_content.js", {"SIM_DEEP": "1"})):
             r = subprocess.run([NODE, os.path.join(ROOT, "tests", f)], capture_output=True, text=True, timeout=300,
                                env={**os.environ, **env})
             self.assertEqual(r.returncode, 0, f + "\n" + r.stdout[-2000:] + r.stderr[-2000:])

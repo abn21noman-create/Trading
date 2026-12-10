@@ -1,5 +1,5 @@
 /*
- * QX Recorder v3.7 — content script (isolated world)
+ * QX Recorder v3.7.1 — content script (isolated world)
  *
  * inject.js → ফ্রেম → core.js: tick/candle/payout → প্রতিটা অ্যাসেটে পূর্ণ বিশ্লেষণ
  *   (১০টা ক্যান্ডেল প্যাটার্ন + RSI/BB/EMA/Stoch/MACD + গবেষণা-মডেল) → "পরের ক্যান্ডেল" prediction
@@ -334,10 +334,13 @@
     if (a.cur <= a.target) { a.state = "done"; return true; }
     if (archQueue.length > ARCH_QMAX || a.buf.length > ARCH_BUFMAX) return true;   // ব্রিজ/পরীক্ষা পিছিয়ে আছে
     if (Date.now() - a.reqAt < ARCH_GAP_MS) return true;
-    a.stalls = a.lastCur === a.cur ? a.stalls + 1 : 0;
-    if (a.stalls >= 4) { a.state = "limit"; a.limitAt = a.cur; return true; }
+    if (a.lastCur !== a.cur) { a.stalls = 0; a.probe = 0; } else a.stalls++;
+    // v3.7.1: একই জায়গায় ৩বার খালি → ফাঁক হতে পারে (সার্ভার বন্ধ ছিল ইত্যাদি) → ২০০ মিনিট করে আরো পেছনে খোঁজো,
+    // মোট ২৪টা ধাপ (৮০ ঘণ্টা)। তাতেও কিছু না এলে ধরা হয় এটাই সার্ভারের সবচেয়ে পুরোনো ইতিহাস।
+    if (a.stalls >= 3) a.probe = (a.probe || 0) + 1;
+    if ((a.probe || 0) > 24) { a.state = "limit"; a.limitAt = a.cur; return true; }
     a.lastCur = a.cur; a.reqAt = Date.now(); archReq++;
-    requestHistory(sym, n, true, a.cur);
+    requestHistory(sym, n, true, a.cur - (a.probe || 0) * 12000);
     return true;
   }
   function archAdd(sym, a, old) {
@@ -389,7 +392,7 @@
       "(২.৫ সেকেন্ডে একটা অনুরোধ — চার্ট পেছনে স্ক্রল করলে ওয়েবসাইট নিজেও এটাই চায়), আর তোমার Supabase-এ পাঠানো হবে। " +
       "কোনো ট্রেড/অর্ডার পাঠানো হয় না। শুধু ডেমোতে চালাও। চালু করবে?")) return;
     cfg.histOk = true; cfg.archOn = true;
-    for (const a of Object.values(arch)) if (a.state === "limit" || a.state === "stop") { a.state = "run"; a.stalls = 0; a.lastCur = null; }
+    for (const a of Object.values(arch)) if (a.state === "limit" || a.state === "stop") { a.state = "run"; a.stalls = 0; a.probe = 0; a.lastCur = null; }
     save(); renderCtl(); render(true);
   }
   const fmtD = (t) => new Date(t * 1000).toISOString().slice(0, 10);
@@ -452,7 +455,7 @@
     const top = Object.keys(payouts).filter((s) => openFlag[s] !== false).sort((x, y) => payouts[y] - payouts[x]).slice(0, 20);
     const ar = {};
     for (const [k, a] of Object.entries(arch)) ar[k] = { cur: a.cur, from: a.from, target: a.target, got: a.got, state: a.state, ev: a.ev };
-    return { v: "3.7", at: Math.floor(nowS()), active: act, arch: { on: cfg.archOn, days: cfg.archDays, req: archReq, up: archUp, queue: archQueue.length, agg: archAgg, syms: ar }, live: act && book.live[act] ? book.live[act] : null,
+    return { v: "3.7.1", at: Math.floor(nowS()), active: act, arch: { on: cfg.archOn, days: cfg.archDays, req: archReq, up: archUp, queue: archQueue.length, agg: archAgg, syms: ar }, live: act && book.live[act] ? book.live[act] : null,
       pred: a ? { pUp: +a.pUp.toFixed(4), level: a.level, fast: !!a.fast, t: a.t } : null,
       payouts: Object.fromEntries(top.map((s) => [s, payouts[s]])), selftest: evalSt.agg, band: evalSt.band,
       frames, tickCount, histFrames, deepReq, minPayout: cfg.minPayout, minLevel: cfg.minLevel,
@@ -531,7 +534,7 @@
   const box = document.createElement("div");
   box.id = "qxr-panel";
   box.innerHTML =
-    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.7</small><span id="qxr-dot" class="dot"></span><span id="qxr-br" class="br"></span>' +
+    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.7.1</small><span id="qxr-dot" class="dot"></span><span id="qxr-br" class="br"></span>' +
     '<span id="qxr-timer" class="pill">--s</span><span class="sp"></span>' +
     '<span id="qxr-mini" class="hbtn" title="ছোট/বড় ভিউ">◱</span><span id="qxr-tog" class="hbtn" title="লুকাও/দেখাও">–</span></div>' +
     '<div id="qxr-prog"><i></i></div>' +
@@ -862,9 +865,10 @@
     const br = box.querySelector("#qxr-br");
     if (br) {
       const okRecent = cfg.bridge && bridge.lastOk && Date.now() - bridge.lastOk < 90000 && !bridge.lastErr;
-      br.textContent = cfg.bridge ? "🛰" : "";
+      const ag = Object.values(arch).reduce((x, a) => x + (a.got || 0), 0);
+      br.textContent = cfg.bridge ? "🛰" + (ag ? " 📦" + (ag >= 1000 ? Math.round(ag / 1000) + "k" : ag) : "") : "";
       br.className = "br " + (okRecent ? "ok" : cfg.bridge ? "bad" : "");
-      br.title = cfg.bridge ? (bridge.lastErr ? "ব্রিজ ত্রুটি: " + bridge.lastErr : `লাইভ ব্রিজ: ${bridge.sent} ক্যান্ডেল পাঠানো`) : "";
+      br.title = cfg.bridge ? (bridge.lastErr ? "ব্রিজ ত্রুটি: " + bridge.lastErr : `লাইভ ব্রিজ: ${bridge.sent} ক্যান্ডেল পাঠানো` + (ag ? ` · 📦 আর্কাইভ ${ag} (ব্রাউজারে ৩০০০ পর্যন্ত থাকে, বাকিটা ডাটাবেসে)` : "")) : "";
     }
     const pi = box.querySelector("#qxr-prog");
     if (pi && pi.firstChild && pi.firstChild.style) pi.firstChild.style.width = ((sec / 60) * 100).toFixed(1) + "%";

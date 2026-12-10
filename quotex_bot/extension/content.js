@@ -1,5 +1,5 @@
 /*
- * QX Recorder v3.6 — content script (isolated world)
+ * QX Recorder v3.7 — content script (isolated world)
  *
  * inject.js → ফ্রেম → core.js: tick/candle/payout → প্রতিটা অ্যাসেটে পূর্ণ বিশ্লেষণ
  *   (১০টা ক্যান্ডেল প্যাটার্ন + RSI/BB/EMA/Stoch/MACD + গবেষণা-মডেল) → "পরের ক্যান্ডেল" prediction
@@ -21,7 +21,7 @@
     minPayout: 80, manualPayout: 0, minLevel: "c1", beep: true, otcSignals: true,
     scanAll: false, scanMax: 25, scanMinPayout: 80, collapsed: false, onlySignals: false,
     tab: "sig", mini: false, voice: false, histOk: false, deepHist: true, deepMax: 3000,
-    bridge: false, bridgeCode: "", device: "",
+    bridge: false, bridgeCode: "", device: "", archOn: false, archDays: 30,
   };
   let cfg = Object.assign({}, DEFAULTS);
   const book = new C.CandleBook(3000);
@@ -41,6 +41,12 @@
   const bridgeSent = {};                 // sym -> Set(t)
   const bridgeEvents = [];
   const bridge = { busy: false, sent: 0, lastOk: 0, lastErr: "", lastTry: 0, lastStatus: 0 };
+  // 📦 v3.7 আর্কাইভ: খোলা চার্টের অনেক পুরোনো ইতিহাস (দিন/মাস/বছর) → সরাসরি ব্রিজে, ব্রাউজারে জমা না রেখে।
+  // পথে প্রতিটা ক্যান্ডেলে মডেলের স্ব-পরীক্ষাও হয় (archAgg) — এক বছরের ডাটায় মডেল আসলে কেমন, সেটা জানা যায়।
+  const arch = {};                       // sym -> {cur, target, got, state, reqAt, stalls, lastCur, buf, evalHi, ev, from}
+  const archQueue = [];                  // ব্রিজে যাওয়ার অপেক্ষায় থাকা আর্কাইভ ক্যান্ডেল
+  let archAgg = newAgg(), archReq = 0, archUp = 0;
+  const ARCH_GAP_MS = 2500, ARCH_QMAX = 8000, ARCH_BUFMAX = 2600;
   const SENSITIVE = /email|token|session|ssid|password|auth|balance|profile|name|phone|uid|user|deal|order/i;
   const redact = (t) => t.slice(0, 400).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>");
 
@@ -51,7 +57,15 @@
   const store = chrome.storage && chrome.storage.local;
   function load() {
     if (!store) return Promise.resolve();
-    return store.get(["qxr_cfg", "qxr_candles", "qxr_done", "qxr_eval"]).then((s) => {
+    return store.get(["qxr_cfg", "qxr_candles", "qxr_done", "qxr_eval", "qxr_arch"]).then((s) => {
+      if (s.qxr_arch && s.qxr_arch.syms) {
+        if (s.qxr_arch.agg) archAgg = s.qxr_arch.agg;
+        archUp = s.qxr_arch.up || 0;
+        for (const [k, a] of Object.entries(s.qxr_arch.syms)) {
+          arch[k] = Object.assign({ reqAt: 0, stalls: 0, lastCur: null, buf: [] }, a);
+          arch[k].evalHi = Math.min(a.evalHi || a.cur, a.cur);   // বাফার হারিয়েছে → cur থেকে আবার
+        }
+      }
       if (s.qxr_eval && s.qxr_eval.agg) {
         evalSt.agg = s.qxr_eval.agg; evalSt.rows = s.qxr_eval.rows || [];
         if (s.qxr_eval.band) evalSt.band = s.qxr_eval.band;
@@ -81,7 +95,11 @@
     syms.forEach((sym, i) => { cs[sym] = book.closed[sym].slice(i < 15 ? -3000 : -400); });
     const done = {};
     for (const k of Object.keys(evalSt.done)) if (cs[k]) done[k] = Array.from(evalSt.done[k]).slice(-4000);
-    store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-8000),
+    const asyms = {};
+    for (const [k, a] of Object.entries(arch)) {
+      asyms[k] = { cur: a.cur, target: a.target, got: a.got, state: a.state, evalHi: a.evalHi, ev: a.ev, from: a.from, limitAt: a.limitAt || 0 };
+    }
+    store.set({ qxr_cfg: cfg, qxr_candles: cs, qxr_done: fwd.done.slice(-8000), qxr_arch: { syms: asyms, agg: archAgg, up: archUp },
       qxr_eval: { agg: evalSt.agg, band: evalSt.band, rows: evalSt.rows.slice(-10000), done } }).catch(() => {});
   }
 
@@ -152,7 +170,13 @@
 
   function prefillHistory(h) {
     if (h.period && h.period !== 60) return;
-    const candles = historyCandles(h);
+    let candles = historyCandles(h);
+    const ar = arch[h.asset];
+    if (ar && candles.length && candles[0].t < ar.cur) {
+      // আর্কাইভের উত্তর: cur-এর আগের ক্যান্ডেল বইয়ে নয়, সরাসরি আর্কাইভে (বই ৩০০০-এ সীমিত)
+      archAdd(h.asset, ar, candles.filter((c) => c.t < ar.cur));
+      candles = candles.filter((c) => c.t >= ar.cur);
+    }
     if (!candles.length) return;
     if (lastPrice[h.asset] == null) lastPrice[h.asset] = candles[candles.length - 1].c;
     const maxT = Math.floor(nowS() / 60) * 60 - 60; // শুধু বন্ধ ক্যান্ডেল
@@ -180,6 +204,7 @@
     for (const [sym, c] of book.closeStale(nowS())) onCandle(sym, c);
     scanTick();
     evalTick();
+    archEval(120);
     bridgeTick();
     render();
   }, 1000);
@@ -288,6 +313,94 @@
     requestHistory(sym, n, true, oldest);
   }
 
+  /** 📦 আর্কাইভ: খোলা চার্টের অ্যাসেটের আরো পুরোনো ইতিহাস, cfg.archDays দিন পর্যন্ত, ২.৫ সেকেন্ডে একটা ২০০-ক্যান্ডেলের অনুরোধ।
+   *  📚 গভীর ইতিহাস (৩০০০) শেষ হলে শুরু হয়। ক্যান্ডেল ব্রিজে যায়, ব্রাউজারে জমে না। ব্রিজ ধীর হলে থামে (archQueue)।
+   *  পরপর ৪টা অনুরোধে আরো পুরোনো কিছু না এলে ধরা হয় সার্ভার এর বেশি পুরোনো ইতিহাস দেয় না ("সীমা")। */
+  function archTick(sym, n) {
+    const cs = book.get(sym);
+    if (cs.length < 150) return false;
+    const d = deep[sym];
+    const full = cs.length >= Math.min(3000, cfg.deepMax || 3000);
+    if (!full && cfg.deepHist && !(d && d.stalls >= 3)) return false;     // আগে 📚 শেষ হোক
+    const target = Math.floor(n) - Math.max(1, Math.min(365, cfg.archDays || 30)) * 86400;
+    let a = arch[sym];
+    if (!a) {
+      a = arch[sym] = { cur: cs[0].t, from: cs[0].t, target, got: 0, state: "run", reqAt: 0, stalls: 0, lastCur: null,
+        buf: cs.slice(0, 600).map((c) => Object.assign({}, c)), evalHi: cs[Math.min(149, cs.length - 1)].t, ev: newAgg() };
+    }
+    a.target = target;
+    if (a.state === "done" && a.cur > target + 60) a.state = "run";      // দিন বাড়ানো হলে আবার চলবে
+    if (a.state !== "run") return true;
+    if (a.cur <= a.target) { a.state = "done"; return true; }
+    if (archQueue.length > ARCH_QMAX || a.buf.length > ARCH_BUFMAX) return true;   // ব্রিজ/পরীক্ষা পিছিয়ে আছে
+    if (Date.now() - a.reqAt < ARCH_GAP_MS) return true;
+    a.stalls = a.lastCur === a.cur ? a.stalls + 1 : 0;
+    if (a.stalls >= 4) { a.state = "limit"; a.limitAt = a.cur; return true; }
+    a.lastCur = a.cur; a.reqAt = Date.now(); archReq++;
+    requestHistory(sym, n, true, a.cur);
+    return true;
+  }
+  function archAdd(sym, a, old) {
+    const first = a.buf.length ? Math.min(a.buf[0].t, a.cur) : a.cur;
+    const m = new Map();
+    for (const c of old) if (c.t < first && c.t % 60 === 0 && isFinite(c.o) && isFinite(c.c)) m.set(c.t, c);
+    if (!m.size) return;
+    const add = Array.from(m.values()).sort((x, y) => x.t - y.t)
+      .map((c) => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, n: c.n != null ? c.n : 1000 }));
+    a.buf = add.concat(a.buf);
+    a.cur = add[0].t; a.got += add.length;
+    if (cfg.bridge) for (const c of add) archQueue.push({ s: sym, t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, n: c.n | 0, p: "" });
+  }
+  /** 📦 আর্কাইভ ক্যান্ডেলে স্ব-পরীক্ষা (নতুন থেকে পুরোনোর দিকে), প্রতি সেকেন্ডে সর্বোচ্চ budget ms */
+  function archEval(budget) {
+    if (!MODEL || !MODEL.levels) return;
+    const t0 = Date.now(), L = MODEL.levels;
+    for (const sym of Object.keys(arch)) {
+      const a = arch[sym], B = a.buf;
+      if (!B || B.length < 151) continue;
+      let j = B.length - 1;
+      while (j >= 0 && B[j].t >= a.evalHi) j--;
+      for (; j >= 149; j--) {
+        if (Date.now() - t0 > budget) break;
+        const c = B[j], nx = B[j + 1];
+        a.evalHi = c.t;
+        if (!nx || nx.t !== c.t + 60 || nx.c === nx.o || (nx.n > 0 && nx.n < 20)) continue;
+        let st = j;
+        while (st > 0 && j - st < 599 && B[st].t - B[st - 1].t === 60) st--;
+        if (j - st < 149) continue;
+        const r = C.analyze(B.slice(st, j + 1), MODEL, {});
+        if (!r) continue;
+        const hit = (nx.c > nx.o) === (r.dir > 0) ? 1 : 0;
+        for (const g of [a.ev, archAgg]) {
+          g.all[0]++; g.all[1] += hit;
+          for (const k of ["c5", "c2", "c1", "c05"]) if (r.conf >= L[k]) { g[k][0]++; g[k][1] += hit; }
+        }
+      }
+      // যাচাই শেষ হওয়া নতুন দিকের ক্যান্ডেল ফেলে দাও (evalHi-এর ক্যান্ডেলটা রাখো — আগেরটার "পরের ক্যান্ডেল")
+      const k = B.findIndex((x) => x.t >= a.evalHi);
+      if (k >= 0 && k + 1 < B.length) a.buf = B.slice(0, k + 1);
+      if (Date.now() - t0 > budget) return;
+    }
+  }
+  function archStartStop() {
+    if (cfg.archOn) { cfg.archOn = false; save(); renderCtl(); render(true); return; }
+    if (!cfg.bridge || !cfg.bridgeCode) { alert("আগে 🛰 লাইভ ব্রিজ চালু করো — আর্কাইভ ক্যান্ডেল ব্রাউজারে নয়, ব্রিজে জমা হয়।"); return; }
+    if (!confirm(`📦 আর্কাইভ: খোলা চার্টের অ্যাসেটের গত ${cfg.archDays} দিনের ১-মিনিট ক্যান্ডেল ওয়েবসাইটের কাছে ২০০-র টুকরোয় চাওয়া হবে ` +
+      "(২.৫ সেকেন্ডে একটা অনুরোধ — চার্ট পেছনে স্ক্রল করলে ওয়েবসাইট নিজেও এটাই চায়), আর তোমার Supabase-এ পাঠানো হবে। " +
+      "কোনো ট্রেড/অর্ডার পাঠানো হয় না। শুধু ডেমোতে চালাও। চালু করবে?")) return;
+    cfg.histOk = true; cfg.archOn = true;
+    for (const a of Object.values(arch)) if (a.state === "limit" || a.state === "stop") { a.state = "run"; a.stalls = 0; a.lastCur = null; }
+    save(); renderCtl(); render(true);
+  }
+  const fmtD = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+  function archLine(sym) {
+    const a = arch[sym];
+    if (!a) return "";
+    const span = Math.max(1, a.from - a.target), doneP = Math.min(1, (a.from - a.cur) / span);
+    const st = { run: "চলছে", done: "✅ শেষ", limit: "⛔ সার্ভার এর আগের ইতিহাস দিল না", stop: "থামানো" }[a.state] || a.state;
+    return `${nice(sym)}: ${fmtD(a.cur)} পর্যন্ত · ${a.got.toLocaleString()} ক্যান্ডেল · ${Math.round(doneP * 100)}% · ${st}`;
+  }
+
   /** 🧪 প্রতি সেকেন্ডে ~৪০ms: এখনো যাচাই না হওয়া ক্যান্ডেলগুলোতে মডেল চালাও (শুধু ওই সময় পর্যন্ত ডাটা দিয়ে) */
   function evalTick() {
     if (!MODEL || !MODEL.levels) return;
@@ -337,7 +450,9 @@
   function statusPayload() {
     const act = activeSym(), a = act && analysis[act];
     const top = Object.keys(payouts).filter((s) => openFlag[s] !== false).sort((x, y) => payouts[y] - payouts[x]).slice(0, 20);
-    return { v: "3.6", at: Math.floor(nowS()), active: act, live: act && book.live[act] ? book.live[act] : null,
+    const ar = {};
+    for (const [k, a] of Object.entries(arch)) ar[k] = { cur: a.cur, from: a.from, target: a.target, got: a.got, state: a.state, ev: a.ev };
+    return { v: "3.7", at: Math.floor(nowS()), active: act, arch: { on: cfg.archOn, days: cfg.archDays, req: archReq, up: archUp, queue: archQueue.length, agg: archAgg, syms: ar }, live: act && book.live[act] ? book.live[act] : null,
       pred: a ? { pUp: +a.pUp.toFixed(4), level: a.level, fast: !!a.fast, t: a.t } : null,
       payouts: Object.fromEntries(top.map((s) => [s, payouts[s]])), selftest: evalSt.agg, band: evalSt.band,
       frames, tickCount, histFrames, deepReq, minPayout: cfg.minPayout, minLevel: cfg.minLevel,
@@ -364,6 +479,17 @@
         if (r.ok) { for (const [s, t] of marks) s.add(t); bridge.sent += rows.length; bridge.lastOk = Date.now(); bridge.lastErr = ""; }
         else { bridge.lastErr = r.err || "ত্রুটি"; return; }
       }
+      if (archQueue.length) {
+        const batch = archQueue.slice(0, 1900);
+        const r = await bridgeSend("qx_candles", { p_device: cfg.device, p_rows: batch });
+        if (r.ok) { archQueue.splice(0, batch.length); archUp += batch.length; bridge.lastOk = Date.now(); bridge.lastErr = ""; }
+        else {
+          bridge.lastErr = r.err || "ত্রুটি";
+          if (/storage full/.test(bridge.lastErr)) { cfg.archOn = false; archQueue.length = 0; bridge.lastErr = "ডাটাবেস প্রায় ভর্তি (৪০০MB) — আর্কাইভ বন্ধ"; }
+          return;
+        }
+        if (archQueue.length > 2000) bridge.lastTry = Date.now() - 12000;   // জমে থাকলে ৩ সেকেন্ড পর আবার
+      }
       if (Date.now() - bridge.lastStatus > 60000) {
         bridge.lastStatus = Date.now();
         bridgeEvents.push(["status", statusPayload()]);
@@ -386,7 +512,7 @@
     if (cfg.histOk && act && contiguousTail(book.get(act)).length < 150 && Date.now() - (lastRepair[act] || 0) > 60000) {
       lastRepair[act] = Date.now();
       requestHistory(act, n, true);
-    } else if (cfg.histOk && cfg.deepHist && act) deepTick(act, n);
+    } else if (cfg.histOk && act && !(cfg.archOn && cfg.bridge && archTick(act, n)) && cfg.deepHist) deepTick(act, n);
     if (!cfg.scanAll) { scanQueue = []; return; }
     const minute = Math.floor(n / 60);
     if (n - minute * 60 >= 2 && minute !== lastScanMinute) {
@@ -405,7 +531,7 @@
   const box = document.createElement("div");
   box.id = "qxr-panel";
   box.innerHTML =
-    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.6</small><span id="qxr-dot" class="dot"></span><span id="qxr-br" class="br"></span>' +
+    '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><small class="ver">v3.7</small><span id="qxr-dot" class="dot"></span><span id="qxr-br" class="br"></span>' +
     '<span id="qxr-timer" class="pill">--s</span><span class="sp"></span>' +
     '<span id="qxr-mini" class="hbtn" title="ছোট/বড় ভিউ">◱</span><span id="qxr-tog" class="hbtn" title="লুকাও/দেখাও">–</span></div>' +
     '<div id="qxr-prog"><i></i></div>' +
@@ -676,8 +802,24 @@
     return h;
   }
 
+  function archCard() {
+    if (!archAgg.all[0] && !Object.keys(arch).length) return "";
+    const be = 1 / (1 + 0.92);
+    let h = '<div class="card"><div class="row"><b>📦 আর্কাইভ স্ব-পরীক্ষা (পুরোনো ইতিহাসে)</b><span class="mut small">BE @৯২% = ' + pct(be) + "</span></div>" +
+      '<table class="qxr-tab ev"><tr><th>লেভেল</th><th>ক্যান্ডেল</th><th>সঠিক</th><th>95% ব্যবধান</th></tr>';
+    for (const [k, label] of [["all", "সব"], ["c5", "হালকা+"], ["c2", "মাঝারি+"], ["c1", "শক্ত+"], ["c05", "খুব শক্ত"]]) {
+      const [n, w] = archAgg[k];
+      if (!n) continue;
+      const [lo, hi] = wilson(n, w);
+      h += `<tr><td>${label}</td><td>${n.toLocaleString()}</td><td class="${k !== "all" && n >= 100 ? (lo > be ? "up" : hi < be ? "dn" : "") : ""}">${pct(w / n)}</td><td class="mut">${pct(lo)}–${pct(hi)}</td></tr>`;
+    }
+    h += "</table>";
+    for (const sym of Object.keys(arch)) h += `<div class="mut small">${archLine(sym)}</div>`;
+    return h + "</div>";
+  }
+
   function tabStats() {
-    let h = evalCard() + '<div class="grid">';
+    let h = evalCard() + archCard() + '<div class="grid">';
     h += statCard("পরের ক্যান্ডেল · আসল মার্কেট", fwd.stats((t) => t.kind === "next1" && !t.otc));
     h += statCard("পরের ক্যান্ডেল · OTC (যাচাইহীন)", fwd.stats((t) => t.kind === "next1" && t.otc));
     h += statCard("৩মি RSI+BB · আসল", fwd.stats((t) => t.kind === "rsibb" && !t.otc));
@@ -747,6 +889,15 @@
         `ডিভাইস ${cfg.device} · পাঠানো ${bridge.sent} ক্যান্ডেল` + (bridge.lastOk ? ` · শেষ সফল ${Math.round((Date.now() - bridge.lastOk) / 1000)}s আগে` : "") +
         (bridge.lastErr ? ` · ⚠️ ${bridge.lastErr}` : !cfg.bridgeCode ? " · কোড দাও" : "");
     }
+    if (tab === "set") {
+      const as = box.querySelector("#qxr-astat");
+      if (as) {
+        const act = activeSym();
+        as.innerHTML = (!cfg.archOn ? "বন্ধ" : !cfg.bridge ? "⚠️ ব্রিজ বন্ধ" : `চালু · অনুরোধ ${archReq} · পাঠানো ${archUp.toLocaleString()}` + (archQueue.length ? ` · অপেক্ষায় ${archQueue.length}` : "")) +
+          Object.keys(arch).map((s) => `<br>${s === act ? "▶ " : ""}${archLine(s)}`).join("") +
+          (cfg.archOn ? "<br>শুধু খোলা চার্টের অ্যাসেট আসে — যে অ্যাসেট চাও সেটা খোলা রাখো। ১ দিন ≈ ২০–২৫ সেকেন্ড, ৩৬৫ দিন ≈ ২–৩ ঘণ্টা। ট্যাবটা সামনে রাখো।" : "");
+      }
+    }
     const ctl = box.querySelector("#qxr-ctl");
     if (ctl && ctl.style) ctl.style.display = tab === "set" ? "block" : "none";
   }
@@ -775,6 +926,11 @@
         <div class="frow"><label><input id="qxr-bridge" type="checkbox" ${cfg.bridge ? "checked" : ""}>চালু</label>
           কোড <input id="qxr-bcode" type="password" style="width:190px" placeholder="ref:sb_publishable_…" value="${esc(cfg.bridgeCode)}"></div>
         <div class="mut small" id="qxr-bstat"></div>
+      </div>
+      <div class="card"><b>📦 পুরোনো ইতিহাস আর্কাইভ</b> <span class="mut small">(খোলা চার্টের অ্যাসেটের দিন/মাস/বছরের ক্যান্ডেল → ব্রিজে; পথে মডেলের পরীক্ষাও হয়)</span>
+        <div class="frow">কত দিন <select id="qxr-adays">${[1, 7, 30, 90, 180, 365].map((d) => `<option value="${d}"${cfg.archDays === d ? " selected" : ""}>${d} দিন</option>`).join("")}</select>
+          <button id="qxr-arch">${cfg.archOn ? "⏸ থামাও" : "▶ শুরু"}</button></div>
+        <div class="mut small" id="qxr-astat"></div>
       </div>
       <div class="card"><b>ডাটা</b>
         <div class="frow"><label title="খোলা চার্টের অ্যাসেটের পুরোনো ক্যান্ডেল ২০০-র টুকরোয় আনে (৪ সেকেন্ডে একটা অনুরোধ, অ্যাসেট প্রতি ৩০০০ পর্যন্ত)। স্ব-পরীক্ষা আর ভবিষ্যতের OTC ট্রেনিংয়ের জন্য। আগে 📥-তে সম্মতি লাগবে"><input id="qxr-deep" type="checkbox" ${cfg.deepHist ? "checked" : ""}>📚 গভীর ইতিহাস</label>
@@ -815,6 +971,10 @@
       "(চার্টে অ্যাসেট বদলালে ওয়েবসাইট নিজেও এটাই চায়)। কোনো ট্রেড/অর্ডার পাঠানো হয় না। তবু Quotex এটাকে অস্বাভাবিক " +
       "কার্যকলাপ ভাবতে পারে — শুধু ডেমো অ্যাকাউন্টে চালাও। চালু করবে?");
     box.querySelector("#qxr-hist").onclick = askHistory;
+    const ab = box.querySelector("#qxr-arch");
+    if (ab) ab.onclick = archStartStop;
+    const ad = box.querySelector("#qxr-adays");
+    if (ad) ad.onchange = () => { const v = Number(ad.value); if ([1, 7, 30, 90, 180, 365].includes(v)) cfg.archDays = v; save(); render(true); };
     box.querySelector("#qxr-csv").onclick = () => download("qx_candles.csv", C.toCSV(book));
     box.querySelector("#qxr-sig").onclick = () => {
       const rows = ["signal_candle_utc,symbol,kind,expiry_min,direction,payout,prob,level,alert,entry,result"].concat(fwd.done.map((t) =>
@@ -826,13 +986,16 @@
     box.querySelector("#qxr-ev").onclick = () => download("qx_selftest.csv", ["candle_utc,symbol,pred,confidence,correct,payout"].concat(evalSt.rows.map((r) =>
       [new Date(r[1] * 1000).toISOString().slice(0, 19).replace("T", " "), r[0], r[2] > 0 ? "UP" : "DOWN", r[3], r[4], r[5] == null ? "" : r[5]].join(","))).join("\n") + "\n");
     box.querySelector("#qxr-dbg").onclick = () => download("qx_debug.json", JSON.stringify(
-      { version: 6, device: cfg.device, bridge: { on: cfg.bridge, sent: bridge.sent, err: bridge.lastErr }, frames, tickCount, histFrames, scanSent, deepReq, selftest: evalSt.agg, eventCounts, outSamples, replySamples,
+      { version: 7, device: cfg.device, bridge: { on: cfg.bridge, sent: bridge.sent, err: bridge.lastErr },
+        arch: { on: cfg.archOn, days: cfg.archDays, req: archReq, up: archUp, queue: archQueue.length, agg: archAgg, lines: Object.keys(arch).map(archLine) }, frames, tickCount, histFrames, scanSent, deepReq, selftest: evalSt.agg, eventCounts, outSamples, replySamples,
         payouts, open: openFlag, symbols: Object.keys(lastPrice),
         candles: Object.fromEntries(Object.keys(book.closed).map((k) => [k, book.closed[k].length])), unknownSamples: unknown }, null, 1));
     box.querySelector("#qxr-reset").onclick = () => {
       if (!confirm("সব জমানো ক্যান্ডেল আর ফলাফল মুছবে?")) return;
       book.closed = {}; fwd = new C.ForwardTester({ expiry: 3 });
       evalSt = { done: {}, agg: { otc: newAgg(), real: newAgg() }, band: newBand(), rows: [] };
+      for (const k of Object.keys(arch)) delete arch[k];
+      archAgg = newAgg(); archQueue.length = 0; cfg.archOn = false;
       for (const k of Object.keys(lastSig)) delete lastSig[k];
       for (const k of Object.keys(analysis)) delete analysis[k];
       save(); renderCtl(); render(true);

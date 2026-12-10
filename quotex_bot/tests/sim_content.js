@@ -63,9 +63,10 @@ win.WebSocket = FakeWS;
 
 const HISTBTN = !!process.env.SIM_HISTBTN;
 const DUMP = process.env.SIM_DUMP || "";
-const DEEP = !!process.env.SIM_DEEP;  // 📚 গভীর ইতিহাস + 🧪 স্ব-পরীক্ষা
+const ARCH = !!process.env.SIM_ARCH;   // 📦 v3.7 আর্কাইভ: ৩০০০-এর পরে আরো পুরোনো ইতিহাস → ব্রিজ
+const DEEP = !!process.env.SIM_DEEP || ARCH;  // 📚 গভীর ইতিহাস + 🧪 স্ব-পরীক্ষা
 const GAP = !!process.env.SIM_GAP || DEEP;   // ব্যবহারকারীর আসল অবস্থা (v3.3 ডিবাগ): শুধু খোলা চার্টের tick আসে, ইতিহাসের candles ৪ মিনিট আগে শেষ, বাকিটা কাঁচা tick   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
-const storage = { qxr_cfg: DEEP ? { scanAll: false, minPayout: 85, tab: "all", v34: true, histOk: true, bridge: true, bridgeCode: "cijohomtputjeacjkcil:sb_publishable_TESTKEY12345" }
+const storage = { qxr_cfg: DEEP ? Object.assign({ scanAll: false, minPayout: 85, tab: "all", v34: true, histOk: true, bridge: true, bridgeCode: "cijohomtputjeacjkcil:sb_publishable_TESTKEY12345" }, ARCH ? { archOn: true, archDays: 7 } : {})
   : GAP ? { scanAll: false, minPayout: 85, tab: "all", v34: true }
   : HISTBTN ? { scanAll: false, minPayout: 95, tab: "all", v34: true }
   : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, tab: "all", v34: true } };
@@ -121,7 +122,7 @@ function onServerRequest(text) {
 
 // ---------------------------------------------------------------- চালাও
 const MINUTES = DEEP ? 14 : GAP ? 12 : HISTBTN ? 40 : 420;
-const PRE = DEEP ? 3300 : HISTBTN || GAP ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
+const PRE = ARCH ? 6300 : DEEP ? 3300 : HISTBTN || GAP ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
 (async () => {
   await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
   const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
@@ -199,6 +200,33 @@ body{background:#0a0d14;color:#ccc;font-family:system-ui;margin:20px}.wrap{displ
   }
   console.log(JSON.stringify(dbg)); if (process.env.SIMDBG) console.log(html.replace(/<[^>]+>/g, " ").slice(0, 3000));
 
+  if (ARCH) {
+    const P = (t) => JSON.parse(t.slice(2))[1];
+    const cand = bridgeMsgs.filter((m) => m.fn === "qx_candles");
+    const keys = new Set(); let dups = 0;
+    for (const m of cand) for (const r of m.body.p_rows) { const k = r.s + "|" + r.t; if (keys.has(k)) dups++; keys.add(k); }
+    const server = minuteBars.EURUSD_otc, first = server[0].t;
+    const up = server.filter((b) => keys.has("EURUSD_otc|" + b.t)).length;
+    const a = storage.qxr_arch.syms.EURUSD_otc;
+    const st = bridgeMsgs.filter((m) => m.fn === "qx_event" && m.body.p_kind === "status").pop().body.p_data;
+    if (process.env.SIMDBG) console.log("arch", sentToServer.length, JSON.stringify(a).slice(0, 300), up, server.length, dups, JSON.stringify(st.arch.agg));
+    assert.ok(sentToServer.every((t) => P(t).asset === "EURUSD_otc" && P(t).offset === 12000), "only chart asset, 200-candle pages");
+    assert.strictEqual(dups, 0, "no duplicate uploads");
+    assert.ok(up >= server.length - 2, `whole server history uploaded: ${up}/${server.length}`);
+    assert.ok(a.cur <= first + 60 && a.state === "limit", "reached server limit: " + a.state + " " + (a.cur - first));
+    assert.ok(a.got >= 3200, "archived beyond the 3000-candle book: " + a.got);
+    const nE = storage.qxr_candles.EURUSD_otc;
+    assert.ok(nE.length <= 3000, "book stays capped");
+    const [n, w] = st.arch.agg.all;
+    assert.ok(n > a.got - 400 && w / n > 0.45 && w / n < 0.55, `archive self-test ${n} @ ${w / n}`);
+    assert.ok(st.v === "3.7" && st.arch.syms.EURUSD_otc.state === "limit", "status carries archive");
+    const stuck = sentToServer.slice(-10).map(P).filter((x) => x.time === a.cur).length;
+    assert.ok(stuck >= 3 && stuck <= 5, "stops after a few empty pages: " + stuck);
+    assert.ok(statsHtml.includes("আর্কাইভ স্ব-পরীক্ষা") && setHtml.includes("qxr-arch"), "archive UI");
+    // 📦 থামাও → আর অনুরোধ নয়
+    console.log("sim ok (archive)");
+    return;
+  }
   if (DEEP) {
     const ev = storage.qxr_eval, nE = (storage.qxr_candles || {}).EURUSD_otc || [];
     if (process.env.SIMDBG) console.log(nE.length, JSON.stringify(ev.agg), sentToServer.length);

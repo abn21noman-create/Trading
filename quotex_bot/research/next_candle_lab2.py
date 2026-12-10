@@ -80,10 +80,12 @@ class GBMModel:
         params = dict(objective="binary", learning_rate=0.03, num_leaves=15, min_data_in_leaf=3000,
                       feature_fraction=0.7, bagging_fraction=0.7, bagging_freq=1, lambda_l2=10.0,
                       max_bin=63, verbose=-1, num_threads=2, seed=1)
-        params.update(self.kw)
+        kw = dict(self.kw)
+        rounds = kw.pop("rounds", 600)
+        params.update(kw)
         dtr = lgb.Dataset(X[:, self.idx], y, free_raw_data=True)
         dva = lgb.Dataset(Xv[:, self.idx], yv, reference=dtr)
-        self.b = lgb.train(params, dtr, num_boost_round=600, valid_sets=[dva],
+        self.b = lgb.train(params, dtr, num_boost_round=rounds, valid_sets=[dva],
                            callbacks=[lgb.early_stopping(60, verbose=False)])
         log("  GBM best_iter", self.b.best_iteration)
         return self

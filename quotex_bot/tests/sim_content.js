@@ -61,9 +61,10 @@ class FakeWS {
 }
 win.WebSocket = FakeWS;
 
-const HISTBTN = !!process.env.SIM_HISTBTN;   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
-const storage = { qxr_cfg: HISTBTN ? { scanAll: false, minPayout: 95 }
-  : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85 } };
+const HISTBTN = !!process.env.SIM_HISTBTN;
+const DUMP = process.env.SIM_DUMP || "";   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
+const storage = { qxr_cfg: HISTBTN ? { scanAll: false, minPayout: 95, tab: "all" }
+  : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, tab: "all" } };
 const chrome = { storage: { local: {
   get: () => Promise.resolve(JSON.parse(JSON.stringify(storage))),
   set: (o) => { Object.assign(storage, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
@@ -120,7 +121,7 @@ const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আ�
   const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
   ws.emit('451-["instruments/list",{"_placeholder":true,"num":0}]');
   ws.emit(instrumentsFrame());
-  let midHtml = "";
+  let midHtml = "", heroHtml = "";
   for (let s = -PRE * 60; s < MINUTES * 60; s++) {
     simMs += 1000;
     const ts = simMs / 1000;
@@ -144,15 +145,39 @@ const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আ�
     pump();
     for (const iv of intervals) if (simMs >= iv.next) { iv.next += iv.ms; iv.f(); }
     pump();
+    if (DUMP && !heroHtml && s % 10 === 0) {          // প্রিভিউর জন্য একটা লাইভ সিগন্যাল-কার্ড ধরো
+      win.__qxrTest.setTab("sig"); const h = box.q("#qxr-live").innerHTML;
+      if (h.includes('class="hero')) heroHtml = h;
+      win.__qxrTest.setTab("all");
+    }
   }
 
   const html = box.q("#qxr-live").innerHTML;
+  win.__qxrTest.setTab("stats"); const statsHtml = box.q("#qxr-live").innerHTML;
+  win.__qxrTest.setTab("sig"); const sigHtml = box.q("#qxr-live").innerHTML;
+  win.__qxrTest.setTab("set"); const setHtml = box.q("#qxr-ctl").innerHTML;
+  assert.ok(sigHtml.includes("সাম্প্রতিক") && (sigHtml.includes("hero") || sigHtml.includes("অপেক্ষা")), "signal tab");
+  assert.ok(statsHtml.includes("break-even"), "stats tab");
+  assert.ok(setHtml.includes("qxr-voice") && setHtml.includes("qxr-lv"), "settings tab");
+  assert.ok(box.q("#qxr-tabs").innerHTML.includes('data-tab="stats"'), "tabs");
   const dbg = {
     sent: sentToServer.length,
     scanCandles: (storage.qxr_candles || {})[SCAN_ONLY] ? storage.qxr_candles[SCAN_ONLY].length : 0,
     done: (storage.qxr_done || []).length,
     kinds: (storage.qxr_done || []).reduce((o, t) => ((o[t.kind + (t.otc ? "/otc" : "")] = (o[t.kind + (t.otc ? "/otc" : "")] || 0) + 1), o), {}),
   };
+  if (DUMP) {
+    const css = require("fs").readFileSync(__dirname + "/../extension/panel.css", "utf8");
+    const head = (tab) => '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><span class="dot ok"></span><span class="pill">⏱ 23s</span><span class="sp"></span><span class="hbtn">◱</span><span class="hbtn">–</span></div><div id="qxr-prog"><i style="width:62%"></i></div>' +
+      '<div id="qxr-body"><div id="qxr-tabs">' + box.q("#qxr-tabs").innerHTML.replace(/ on"/g, '"').replace('data-tab="' + tab + '"', 'data-tab="' + tab + '" class="tab on"') + "</div>";
+    const panel = (tab, inner) => `<div class="col"><h3>${tab}</h3><div id="qxr-panel" style="position:relative;top:0;right:0;max-height:none">${head(tab)}${inner}</div></div></div>`;
+    const page = `<!doctype html><meta charset="utf-8"><title>QX Recorder v3.3 UI preview</title><style>${css}
+body{background:#0a0d14;color:#ccc;font-family:system-ui;margin:20px}.wrap{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start}h3{margin:4px 0 8px;color:#9fb0d0;font-weight:500}</style>
+<h2>QX Recorder v3.3 — নতুন প্যানেল (সিমুলেশন ডাটা দিয়ে)</h2><div class="wrap">` +
+      panel("sig", heroHtml || sigHtml) + panel("sig", sigHtml) + panel("all", html) + panel("stats", statsHtml) +
+      panel("set", '<div id="qxr-ctl">' + setHtml + "</div>") + "</div>";
+    require("fs").writeFileSync(DUMP, page);
+  }
   console.log(JSON.stringify(dbg)); if (process.env.SIMDBG) console.log(html.replace(/<[^>]+>/g, " ").slice(0, 3000));
 
   if (HISTBTN) {
@@ -176,7 +201,7 @@ const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আ�
   assert.ok(dbg.scanCandles > 300, "scan-only asset candles");
   for (const s of Object.keys(ASSETS)) assert.ok(html.includes(s), "row " + s);
   assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(html), "probability shown");
-  assert.ok(html.includes("পরের ক্যান্ডেল · OTC"), "stats line");
+  assert.ok(statsHtml.includes("পরের ক্যান্ডেল · OTC"), "stats line");
   // ৩) ভার্চুয়াল ট্রেড: next1 আর rsibb দুটোই, স্ক্যান-অ্যাসেটেও
   // র‍্যান্ডম-ওয়াক ডাটায় আসল মডেল প্রায় কখনো "শক্ত" হয় না (এটাই ঠিক) — তাই এখানে কম লেভেলের নকল মডেল
   if (process.env.SIM_LOWLEVEL) {

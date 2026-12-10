@@ -171,8 +171,16 @@
       const lim = maxT == null ? Infinity : maxT;
       const added = [];
       for (const c of candles) {
-        if (c.t % TF !== 0 || have.has(c.t) || c.t >= liveT || c.t > lim) continue;
-        const x = { t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, n: 0 };
+        if (c.t % TF !== 0 || c.t >= liveT || c.t > lim) continue;
+        if (have.has(c.t)) {
+          // সার্ভারের ক্যান্ডেল (বা বেশি tick-ওয়ালা ক্যান্ডেল) আধা-ক্যান্ডেলকে ঠিক করে দেয়
+          // (যেমন ট্যাব বদলানোর পর মিনিটের মাঝখান থেকে শুরু হওয়া ক্যান্ডেল)
+          const cn = c.n != null ? c.n : 1000;
+          const old = arr.find((x) => x.t === c.t);
+          if (old && cn > (old.n || 0)) Object.assign(old, { o: c.o, h: c.h, l: c.l, c: c.c, n: cn });
+          continue;
+        }
+        const x = { t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, n: c.n != null ? c.n : 1000 };
         arr.push(x); have.add(c.t);
         if (c.t > lastT) added.push(x);
       }

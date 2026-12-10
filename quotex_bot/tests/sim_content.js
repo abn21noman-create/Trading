@@ -62,9 +62,11 @@ class FakeWS {
 win.WebSocket = FakeWS;
 
 const HISTBTN = !!process.env.SIM_HISTBTN;
-const DUMP = process.env.SIM_DUMP || "";   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
-const storage = { qxr_cfg: HISTBTN ? { scanAll: false, minPayout: 95, tab: "all" }
-  : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, tab: "all" } };
+const DUMP = process.env.SIM_DUMP || "";
+const GAP = !!process.env.SIM_GAP;   // ব্যবহারকারীর আসল অবস্থা (v3.3 ডিবাগ): শুধু খোলা চার্টের tick আসে, ইতিহাসের candles ৪ মিনিট আগে শেষ, বাকিটা কাঁচা tick   // স্ক্রিনশটের অবস্থা: স্ক্যান বন্ধ, payout কম, "📥 ইতিহাস আনো" বাটন
+const storage = { qxr_cfg: GAP ? { scanAll: false, minPayout: 85, tab: "all", v34: true }
+  : HISTBTN ? { scanAll: false, minPayout: 95, tab: "all", v34: true }
+  : { scanAll: true, scanMax: 10, scanMinPayout: 80, minPayout: 85, tab: "all", v34: true } };
 const chrome = { storage: { local: {
   get: () => Promise.resolve(JSON.parse(JSON.stringify(storage))),
   set: (o) => { Object.assign(storage, JSON.parse(JSON.stringify(o))); return Promise.resolve(); },
@@ -114,8 +116,8 @@ function onServerRequest(text) {
 }
 
 // ---------------------------------------------------------------- চালাও
-const MINUTES = HISTBTN ? 40 : 420;
-const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
+const MINUTES = GAP ? 12 : HISTBTN ? 40 : 420;
+const PRE = HISTBTN || GAP ? 700 : 0;                 // সার্ভারে আগে থেকে জমা ইতিহাস (মিনিট), extension তখনো চালু নয়
 (async () => {
   await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
   const ws = new win.WebSocket("wss://ws2.market-qx.info/socket.io/?EIO=3&transport=websocket");
@@ -137,9 +139,21 @@ const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আ�
       else { cb.h = Math.max(cb.h, px); cb.l = Math.min(cb.l, px); cb.c = px; }
     }
     if (s < 0) continue;                        // extension চালুর আগের সময়
+    if (GAP && s === 2) {                        // পেজ লোড: দুটো খোলা ট্যাবের history/list/v2
+      for (const sym of ["EURUSD_otc", "AUDCAD"]) {
+        const bars = minuteBars[sym], cut = bars.length - 4;
+        const candles = bars.slice(Math.max(0, cut - 200), cut).map((b) => [b.t, b.o, b.c, b.h, b.l]);
+        const hist = [];
+        for (const b of bars.slice(cut).concat([curBar[sym]])) hist.push([b.t + 0.4, b.o, 0], [b.t + 20, b.h, 1], [b.t + 40, b.l, 0], [b.t + 59.5, b.c, 1]);
+        ws.emit('451-["history/list/v2",{"_placeholder":true,"num":0}]');
+        ws.emit("\u0004" + JSON.stringify({ asset: sym, period: 60, candles, history: hist.filter((x) => x[0] <= ts) }));
+      }
+    }
+    if (GAP && s === 1) ws.emit("\u0004" + JSON.stringify([["AUDCAD", ts + 0.3, +price.AUDCAD.toFixed(5), 1]]));  // আসল ডাটার মতো: একটা snapshot tick
+    if (GAP && s === 90) midHtml = box.q("#qxr-live").innerHTML;   // প্রথম লাইভ ক্যান্ডেল বন্ধ হওয়ার পর
     if (HISTBTN && s === 5 * 60) midHtml = box.q("#qxr-live").innerHTML;
     if (HISTBTN && s === 6 * 60) box.q("#qxr-hist").onclick();   // ব্যবহারকারী বাটন চাপল
-    ws.emit("\u0004" + JSON.stringify([["EURUSD_otc", ts + 0.1, +price.EURUSD_otc.toFixed(5), 0], ["AUDCAD", ts + 0.2, +price.AUDCAD.toFixed(5), 1]]));
+    ws.emit("\u0004" + JSON.stringify([["EURUSD_otc", ts + 0.1, +price.EURUSD_otc.toFixed(5), 0]].concat(GAP ? [] : [["AUDCAD", ts + 0.2, +price.AUDCAD.toFixed(5), 1]])));
     pump();
     for (const t of timeouts.splice(0)) { if (t.at <= simMs + 1000) t.f(); else timeouts.push(t); }
     pump();
@@ -171,15 +185,30 @@ const PRE = HISTBTN ? 700 : 0;                 // সার্ভারে আ�
     const head = (tab) => '<div id="qxr-head"><span class="qxr-logo">◆</span><b>QX AI সিগন্যাল</b><span class="dot ok"></span><span class="pill">⏱ 23s</span><span class="sp"></span><span class="hbtn">◱</span><span class="hbtn">–</span></div><div id="qxr-prog"><i style="width:62%"></i></div>' +
       '<div id="qxr-body"><div id="qxr-tabs">' + box.q("#qxr-tabs").innerHTML.replace(/ on"/g, '"').replace('data-tab="' + tab + '"', 'data-tab="' + tab + '" class="tab on"') + "</div>";
     const panel = (tab, inner) => `<div class="col"><h3>${tab}</h3><div id="qxr-panel" style="position:relative;top:0;right:0;max-height:none">${head(tab)}${inner}</div></div></div>`;
-    const page = `<!doctype html><meta charset="utf-8"><title>QX Recorder v3.3 UI preview</title><style>${css}
+    const page = `<!doctype html><meta charset="utf-8"><title>QX Recorder v3.4 UI preview</title><style>${css}
 body{background:#0a0d14;color:#ccc;font-family:system-ui;margin:20px}.wrap{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start}h3{margin:4px 0 8px;color:#9fb0d0;font-weight:500}</style>
-<h2>QX Recorder v3.3 — নতুন প্যানেল (সিমুলেশন ডাটা দিয়ে)</h2><div class="wrap">` +
+<h2>QX Recorder v3.4 — নতুন প্যানেল (সিমুলেশন ডাটা দিয়ে)</h2><div class="wrap">` +
       panel("sig", heroHtml || sigHtml) + panel("sig", sigHtml) + panel("all", html) + panel("stats", statsHtml) +
       panel("set", '<div id="qxr-ctl">' + setHtml + "</div>") + "</div>";
     require("fs").writeFileSync(DUMP, page);
   }
   console.log(JSON.stringify(dbg)); if (process.env.SIMDBG) console.log(html.replace(/<[^>]+>/g, " ").slice(0, 3000));
 
+  if (GAP) {
+    const txt = (h) => h.replace(/<[^>]+>/g, " ");
+    const rows = (h) => h.split("<tr").slice(2);
+    const row = (h, k) => rows(h).find((r) => r.includes(k)) || "";
+    if (process.env.SIMDBG) console.log(txt(midHtml), "\n---\n", txt(html), "\n---\n", txt(sigHtml));
+    assert.ok(!txt(midHtml).includes("গরম হচ্ছে"), "history candles + ticks → no gap");
+    assert.ok(!txt(midHtml).includes("দ্রুত"), "no fast-model fallback");
+    for (const k of ["EUR/USD", "AUD/CAD"]) assert.ok(/[▲▼]<\/span> \d+\.\d%/.test(row(midHtml, k)) && !row(midHtml, k).includes("দ্রুত"), "full model right after page load: " + k);
+    assert.ok(txt(row(html, "AUD/CAD")).includes("মিনিট পুরোনো"), "inactive tab marked stale");
+    assert.ok(!txt(row(html, "EUR/USD")).includes("পুরোনো") && /[▲▼]<\/span> \d+\.\d%/.test(row(html, "EUR/USD")), "active tab live");
+    assert.ok(txt(sigHtml).includes("চার্টে এখন") && txt(sigHtml).includes("EUR/USD"), "active card");
+    assert.strictEqual(sentToServer.length, 0, "nothing sent without consent");
+    console.log("sim ok (gap / active chart)");
+    return;
+  }
   if (HISTBTN) {
     const txt = (h) => h.replace(/<[^>]+>/g, " ");
     assert.ok(txt(midHtml).includes("গরম হচ্ছে 5/60") || txt(midHtml).includes("গরম হচ্ছে 4/60"), "warm-up before click");

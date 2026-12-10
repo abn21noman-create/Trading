@@ -153,6 +153,17 @@ test("inject.js command whitelist: only history/load can be sent", () => {
   assert.ok(sent[0].startsWith('42["history/load"'));
 });
 
+test("prefill: server candle fixes a partial (few-tick) candle, never a fuller one", () => {
+  const b = new C.CandleBook();
+  const T = 1700000040;
+  b.addTick("A", T + 50, 1.5); b.addTick("A", T + 55, 1.6); b.addTick("A", T + 61, 1.7);  // T: মাঝখান থেকে শুরু, ২ tick
+  assert.deepStrictEqual([b.get("A")[0].o, b.get("A")[0].n], [1.5, 2]);
+  b.prefill("A", [{ t: T, o: 1.2, h: 1.65, l: 1.1, c: 1.6 }]);            // সার্ভারের পুরো ক্যান্ডেল
+  assert.deepStrictEqual([b.get("A")[0].o, b.get("A")[0].l], [1.2, 1.1]);
+  b.prefill("A", [{ t: T, o: 9, h: 9, l: 9, c: 9, n: 3 }]);                // কম tick-এর ক্যান্ডেল বদলায় না
+  assert.strictEqual(b.get("A")[0].o, 1.2);
+});
+
 test("prefill returns only candles newer than the last known; analyze() works", () => {
   const b = new C.CandleBook();
   const base = 1700000040;
